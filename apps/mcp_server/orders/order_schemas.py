@@ -117,10 +117,6 @@ class ReleaseOrderReservationInput(OrderIdInput):
     idempotency_key: UUID
 
 
-class SimulatePaymentSuccessInput(OrderIdInput):
-    idempotency_key: UUID
-
-
 class OrderItemOutput(BaseModel):
     product_id: int
     product_name: str

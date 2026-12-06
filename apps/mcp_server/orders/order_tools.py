@@ -18,7 +18,6 @@ from apps.mcp_server.orders.order_schemas import (
     OrderOutput,
     OrderParseOutput,
     ReleaseOrderReservationInput,
-    SimulatePaymentSuccessInput,
 )
 from apps.mcp_server.orders.order_service import OrderService
 
@@ -114,8 +113,9 @@ class OrderTools:
     @tool(
         name="release_order_reservation",
         description=(
-            "Cancel a confirmed order and release its stock reservation before "
-            "payment. Requires confirmation='RELEASE' and a UUID idempotency key."
+            "Cancel a confirmed order and release its stock reservation only when "
+            "no payment is pending or simulated-successful. Requires "
+            "confirmation='RELEASE' and a UUID idempotency key."
         ),
         input_schema=ReleaseOrderReservationInput,
         output_schema=OrderActionOutput,
@@ -132,31 +132,6 @@ class OrderTools:
         context.logger.info(f"Releasing reservation for order {input.order_id}")
         result = _run_database_operation(
             lambda: self.orders.release_order_reservation(input)
-        )
-        return result.model_dump(mode="json")
-
-    @tool(
-        name="simulate_order_payment_success",
-        description=(
-            "Local payment simulation only. After a confirmed order has an intact "
-            "reservation, atomically deduct reserved quantities from stock and mark "
-            "the order paid. This does not contact a payment gateway."
-        ),
-        input_schema=SimulatePaymentSuccessInput,
-        output_schema=OrderActionOutput,
-        annotations=ToolAnnotations(
-            destructive_hint=True,
-            idempotent_hint=True,
-            read_only_hint=False,
-            open_world_hint=False,
-        ),
-    )
-    async def simulate_order_payment_success(
-        self, input: SimulatePaymentSuccessInput, context: ExecutionContext
-    ) -> dict:
-        context.logger.info(f"Simulating payment success for order {input.order_id}")
-        result = _run_database_operation(
-            lambda: self.orders.simulate_payment_success(input)
         )
         return result.model_dump(mode="json")
 

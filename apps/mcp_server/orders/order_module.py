@@ -12,7 +12,7 @@ from apps.mcp_server.orders.order_tools import OrderTools
     imports=[InventoryModule],
     controllers=[OrderTools],
     providers=[OllamaOrderParser, OrderRepository, OrderService],
-    exports=[],
+    exports=[OrderRepository],
 )
 class OrdersModule:
     pass

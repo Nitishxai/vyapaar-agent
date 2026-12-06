@@ -15,7 +15,6 @@ from apps.mcp_server.orders.order_schemas import (
     OrderParseOutput,
     OrderOutput,
     ReleaseOrderReservationInput,
-    SimulatePaymentSuccessInput,
 )
 
 
@@ -61,13 +60,6 @@ class OrderService:
         self, input: ReleaseOrderReservationInput
     ) -> OrderActionOutput:
         return self.orders.release_order_reservation(
-            input.order_id, input.idempotency_key
-        )
-
-    def simulate_payment_success(
-        self, input: SimulatePaymentSuccessInput
-    ) -> OrderActionOutput:
-        return self.orders.simulate_payment_success(
             input.order_id, input.idempotency_key
         )
 

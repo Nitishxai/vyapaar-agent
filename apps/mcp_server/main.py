@@ -4,8 +4,11 @@ from typing import Optional
 
 from nitrostack.core.app_config import resolve_http_port
 from nitrostack.core.app_runtime import McpApplication
+from starlette.applications import Starlette
+from starlette.routing import Mount
 from starlette.types import ASGIApp
 
+from apps.api.payment_api import create_payment_api
 from apps.mcp_server.app_module import AppModule
 from apps.mcp_server.transport_security import LocalTransportSecurityMiddleware
 
@@ -55,8 +58,14 @@ class LocalMcpApplication(McpApplication):
             stateless=stateless,
             json_response=json_response,
         )
+        combined_application = Starlette(
+            routes=[
+                Mount("/api", app=create_payment_api()),
+                Mount("/", app=application),
+            ]
+        )
         return LocalTransportSecurityMiddleware(
-            application, expected_port=resolve_http_port()
+            combined_application, expected_port=resolve_http_port()
         )
 
 

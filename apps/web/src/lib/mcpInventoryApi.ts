@@ -36,7 +36,9 @@ const REQUIRED_TOOLS = [
   'get_order',
   'confirm_order',
   'release_order_reservation',
-  'simulate_order_payment_success',
+  'create_simulated_upi_payment',
+  'mark_payment_paid',
+  'mark_payment_failed',
 ] as const
 
 export const MCP_REQUEST_TIMEOUT_MS = 8_000

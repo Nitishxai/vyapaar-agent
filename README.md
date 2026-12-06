@@ -34,7 +34,8 @@ npm --prefix apps/web run dev
 ```
 
 The web app is served by Vite at `http://127.0.0.1:5173` and proxies `/mcp`
-requests to NitroStack at `http://127.0.0.1:3000`. The existing SQLite database
+and `/api` requests to the local NitroStack server at
+`http://127.0.0.1:3000`. The existing SQLite database
 remains at `data/inventory.sqlite3`; set `VYAPAAR_INVENTORY_DB_PATH` to use a
 different file.
 
@@ -61,19 +62,24 @@ The page displays immutable product, unit, quantity, and integer-paise price
 snapshots, then requires explicit customer confirmation.
 
 Confirmation checks stock transactionally and reserves the requested
-quantities, but does not decrement inventory. The customer may explicitly
-cancel a confirmed unpaid order to release its reservation. The local-only
-`simulate_order_payment_success` MCP tool represents no payment gateway; only
-that deterministic operation atomically deducts stock and marks an order paid.
-All order data is stored in additive tables in the existing SQLite database.
+quantities, but does not decrement inventory. The customer then enters a
+simulation-only payment screen, prominently labelled
+`SIMULATED PAYMENT — NO REAL MONEY TRANSFERRED`. The shared Billing MCP tools
+and FastAPI routes persist simulated success, failure, and expiry. Set
+`VYAPAAR_DEMO_MODE=true` in the server environment to enable success/failure
+actions; the default is disabled. A simulated success does not deduct stock or
+release reservations. F08 owns stock finalization. Failed or expired payments
+can be followed by explicit cancellation and reservation release. No payment
+gateway, UPI rail, or bank is connected. All order and payment data is stored
+in additive tables in the existing SQLite database.
 The existing product table has no unit field, so order units are preserved
 without conversion and stock counts must be maintained in the same unit used
 for the product's price and customer request.
 
-The frozen plan specifies Next.js and a FastAPI REST/SSE application. This
-repository still uses Vite/React and the existing NitroStack MCP transport;
-F05 and F06 use that current architecture rather than adding a second backend
-or migrating frameworks.
+The frozen plan specifies Next.js and FastAPI REST/SSE. This repository still
+uses Vite/React and NitroStack MCP transport; F07 mounts its FastAPI REST routes
+in the existing local server process rather than adding a second server or
+migrating frameworks.
 
 Run backend and frontend tests:
 

@@ -18,7 +18,9 @@ schema.
 | `get_order` | `order_id` | Persisted order and immutable line snapshots | Read-only |
 | `confirm_order` | `order_id`, `confirmation: "CONFIRM"`, UUID `idempotency_key` | Confirmed order with stock reservation | Idempotent write |
 | `release_order_reservation` | `order_id`, `confirmation: "RELEASE"`, UUID `idempotency_key` | Cancelled order with reservation released | Destructive idempotent write |
-| `simulate_order_payment_success` | `order_id`, UUID `idempotency_key` | Paid order; stock deducted atomically | Destructive idempotent write |
+| `create_simulated_upi_payment` | `order_id`, UUID `idempotency_key` | Pending internal simulation session with database-priced amount | Idempotent write |
+| `mark_payment_paid` | `payment_id`, `simulation_action_token` | `PAID_SIMULATED` session | Single-use guarded write |
+| `mark_payment_failed` | `payment_id`, `simulation_action_token` | `PAYMENT_FAILED` session | Single-use guarded write |
 
 Product fields are `product_id`, `name`, `sku`, `unit_price`,
 `stock_quantity`, `low_stock_threshold`, `is_low_stock`, `created_at`, and
@@ -49,14 +51,21 @@ local Ollama cannot be reached.
 `create_order_draft` invokes that parser on the server, matches product names
 exactly against SQLite, and snapshots catalogue prices as integer paise. It
 does not accept a client price. Unknown or ambiguous catalogue names return
-clarification without persisting an order. Creation, confirmation, release,
-and payment simulation use UUID idempotency keys.
+clarification without persisting an order. Order creation and confirmation use UUID idempotency keys. Payment session
+creation is idempotent by UUID key; payment decisions use a server-issued,
+single-use action token and reject replay.
 
 The order states are `draft`, `confirmed`, `paid`, and `cancelled`. Confirming
 requires explicit customer approval, checks stock and creates reservations in
 one `BEGIN IMMEDIATE` transaction, but does not reduce inventory. A reservation
-can be released only before payment success. The local
-`simulate_order_payment_success` tool represents no external payment service;
-it atomically consumes the reservation, deducts inventory, and marks the order
-paid. The web chat uses the returned order snapshots and requires a customer
-checkbox and confirmation action.
+cannot be released while a payment is pending or has `PAID_SIMULATED` status.
+F07 payment success only updates the simulated payment session; it does not
+change the order state, consume reservations, or deduct inventory. F08 owns
+those finalization operations. The web chat uses server-priced order snapshots,
+requires explicit customer approval, and then opens a clearly labelled
+simulation-only payment screen.
+
+The Billing tools and REST routes call the same `PaymentSimulationService`.
+They create only internal simulations; no UPI, bank, payment gateway, or real
+money transfer is involved. `mark_payment_paid` and `mark_payment_failed` are
+available only while server-side `VYAPAAR_DEMO_MODE=true`.

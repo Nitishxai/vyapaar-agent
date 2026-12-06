@@ -27,14 +27,12 @@ from apps.mcp_server.orders.order_schemas import (
     OrderParseOutput,
     ParsedOrderItem,
     ReleaseOrderReservationInput,
-    SimulatePaymentSuccessInput,
 )
 from apps.mcp_server.orders.order_service import OrderService
 
 CREATE_KEY = UUID("00000000-0000-4000-8000-000000000001")
 CONFIRM_KEY = UUID("00000000-0000-4000-8000-000000000002")
 RELEASE_KEY = UUID("00000000-0000-4000-8000-000000000003")
-PAYMENT_KEY = UUID("00000000-0000-4000-8000-000000000004")
 
 
 class StubOrderParser:
@@ -514,9 +512,9 @@ def test_release_is_idempotent_and_restores_available_stock(tmp_path) -> None:
     assert products.get(product_id).stock_quantity == 3
 
 
-def test_release_requires_confirmation_and_cannot_release_paid_order(tmp_path) -> None:
+def test_release_requires_confirmation_and_rejects_invalid_confirmation(tmp_path) -> None:
     service, products, _orders = make_service(tmp_path)
-    product_id = create_product(products, stock=3)
+    create_product(products, stock=3)
     order = make_draft(service).order
     assert order is not None
     confirm(service, order.order_id)
@@ -533,23 +531,6 @@ def test_release_requires_confirmation_and_cannot_release_paid_order(tmp_path) -
             confirmation="confirmed",
             idempotency_key=CONFIRM_KEY,
         )
-
-    service.simulate_payment_success(
-        SimulatePaymentSuccessInput(
-            order_id=order.order_id,
-            idempotency_key=PAYMENT_KEY,
-        )
-    )
-    with pytest.raises(OrderStateError):
-        service.release_order_reservation(
-            ReleaseOrderReservationInput(
-                order_id=order.order_id,
-                confirmation="RELEASE",
-                idempotency_key=RELEASE_KEY,
-            )
-        )
-    assert products.get(product_id).stock_quantity == 1
-
 
 def test_release_database_failure_rolls_back_reservation_deletion(tmp_path) -> None:
     service, products, orders = make_service(tmp_path)
@@ -583,33 +564,6 @@ def test_release_database_failure_rolls_back_reservation_deletion(tmp_path) -> N
     assert products.get(product_id).stock_quantity == 3
 
 
-def test_stock_is_deducted_only_after_simulated_payment_success(tmp_path) -> None:
-    service, products, _orders = make_service(tmp_path)
-    product_id = create_product(products, stock=3)
-    order = make_draft(service).order
-    assert order is not None
-    confirm(service, order.order_id)
-    assert products.get(product_id).stock_quantity == 3
-
-    paid = service.simulate_payment_success(
-        SimulatePaymentSuccessInput(
-            order_id=order.order_id,
-            idempotency_key=PAYMENT_KEY,
-        )
-    )
-
-    assert paid.order.status == "paid"
-    assert products.get(product_id).stock_quantity == 1
-    assert service.available_stock(product_id) == 1
-    assert service.simulate_payment_success(
-        SimulatePaymentSuccessInput(
-            order_id=order.order_id,
-            idempotency_key=PAYMENT_KEY,
-        )
-    ).replayed is True
-    assert products.get(product_id).stock_quantity == 1
-
-
 def test_confirmation_database_failure_rolls_back_all_reservations(tmp_path) -> None:
     service, products, orders = make_service(
         tmp_path,
@@ -638,39 +592,3 @@ def test_confirmation_database_failure_rolls_back_all_reservations(tmp_path) -> 
     assert products.get(coffee_id).stock_quantity == 10
     assert orders.reservations_for_order(order.order_id) == []
     assert orders.get_order(order.order_id).status == "draft"
-
-
-def test_payment_database_failure_rolls_back_stock_and_keeps_reservation(tmp_path) -> None:
-    service, products, orders = make_service(
-        tmp_path,
-        parsed_output(parsed_item("Tea", 2), parsed_item("Coffee", 1, None)),
-    )
-    tea_id = create_product(products, name="Tea", sku="TEA", stock=10)
-    coffee_id = create_product(products, name="Coffee", sku="COFFEE", stock=10)
-    order = make_draft(service).order
-    assert order is not None
-    confirm(service, order.order_id)
-    with sqlite3.connect(products.database_path) as connection:
-        connection.execute(
-            f"""
-            CREATE TRIGGER reject_coffee_payment
-            BEFORE UPDATE OF stock_quantity ON products
-            WHEN OLD.product_id = {coffee_id}
-            BEGIN
-                SELECT RAISE(ABORT, 'forced payment failure');
-            END
-            """
-        )
-
-    with pytest.raises(sqlite3.IntegrityError, match="forced payment failure"):
-        service.simulate_payment_success(
-            SimulatePaymentSuccessInput(
-                order_id=order.order_id,
-                idempotency_key=PAYMENT_KEY,
-            )
-        )
-
-    assert products.get(tea_id).stock_quantity == 10
-    assert products.get(coffee_id).stock_quantity == 10
-    assert len(orders.reservations_for_order(order.order_id)) == 2
-    assert orders.get_order(order.order_id).status == "confirmed"

@@ -503,6 +503,26 @@ class OrderRepository:
                 raise OrderStateError(
                     f"Order {order_id} cannot release stock from state {order['status']}."
                 )
+            payments_table = connection.execute(
+                """
+                SELECT 1 FROM sqlite_master
+                WHERE type = 'table' AND name = 'simulated_payments'
+                """
+            ).fetchone()
+            if payments_table is not None:
+                active_payment = connection.execute(
+                    """
+                    SELECT 1 FROM simulated_payments
+                    WHERE order_id = ?
+                        AND status IN ('PENDING', 'PAID_SIMULATED')
+                    LIMIT 1
+                    """,
+                    (order_id,),
+                ).fetchone()
+                if active_payment is not None:
+                    raise OrderStateError(
+                        "A pending or simulated-success payment prevents reservation release."
+                    )
             expected = connection.execute(
                 """
                 SELECT COUNT(*) FROM (
@@ -537,106 +557,6 @@ class OrderRepository:
             return OrderActionOutput(
                 order=self._order_output(connection, order_id), replayed=False
             )
-
-    def simulate_payment_success(
-        self, order_id: int, idempotency_key: UUID
-    ) -> OrderActionOutput:
-        key = str(idempotency_key)
-        with self._write_connection() as connection:
-            order = connection.execute(
-                "SELECT * FROM orders WHERE order_id = ?", (order_id,)
-            ).fetchone()
-            if order is None:
-                raise OrderNotFoundError(f"Order {order_id} was not found.")
-            self._check_key_owner(connection, "payment_idempotency_key", key, order_id)
-            if order["payment_idempotency_key"] == key:
-                return OrderActionOutput(
-                    order=self._order_output(connection, order_id), replayed=True
-                )
-            if order["status"] != "confirmed":
-                raise OrderStateError(
-                    f"Order {order_id} cannot simulate payment from state {order['status']}."
-                )
-
-            expected_rows = connection.execute(
-                """
-                SELECT product_id, SUM(quantity) AS quantity
-                FROM order_items
-                WHERE order_id = ?
-                GROUP BY product_id
-                ORDER BY product_id
-                """,
-                (order_id,),
-            ).fetchall()
-            actual_rows = connection.execute(
-                """
-                SELECT product_id, quantity
-                FROM stock_reservations
-                WHERE order_id = ?
-                ORDER BY product_id
-                """,
-                (order_id,),
-            ).fetchall()
-            expected = {
-                row["product_id"]: int(row["quantity"]) for row in expected_rows
-            }
-            actual = {
-                row["product_id"]: int(row["quantity"]) for row in actual_rows
-            }
-            if expected != actual:
-                raise OrderStateError(
-                    "The order reservation is incomplete; payment was not recorded."
-                )
-
-            for product_id, quantity in expected.items():
-                cursor = connection.execute(
-                    """
-                    UPDATE products
-                    SET stock_quantity = stock_quantity - ?
-                    WHERE product_id = ? AND stock_quantity >= ?
-                    """,
-                    (quantity, product_id, quantity),
-                )
-                if cursor.rowcount != 1:
-                    raise InsufficientStockError(
-                        self._product_name_for_order(connection, order_id, product_id),
-                        quantity,
-                        0,
-                    )
-            connection.execute(
-                "DELETE FROM stock_reservations WHERE order_id = ?", (order_id,)
-            )
-            status_cursor = connection.execute(
-                """
-                UPDATE orders
-                SET status = 'paid', payment_idempotency_key = ?, updated_at = ?
-                WHERE order_id = ? AND status = 'confirmed'
-                """,
-                (key, self._now(), order_id),
-            )
-            if status_cursor.rowcount != 1:
-                raise OrderStateError(
-                    f"Order {order_id} could not be marked paid from its current state."
-                )
-            return OrderActionOutput(
-                order=self._order_output(connection, order_id), replayed=False
-            )
-
-    @staticmethod
-    def _product_name_for_order(
-        connection: sqlite3.Connection, order_id: int, product_id: int
-    ) -> str:
-        row = connection.execute(
-            """
-            SELECT product_name_snapshot
-            FROM order_items
-            WHERE order_id = ? AND product_id = ?
-            LIMIT 1
-            """,
-            (order_id, product_id),
-        ).fetchone()
-        return row["product_name_snapshot"] if row is not None else "Product"
-
 
 def order_request_hash(order_text: str) -> str:
     return hashlib.sha256(order_text.encode("utf-8")).hexdigest()

@@ -10,6 +10,10 @@ import {
   type OrderDraftResult,
   type OrderParseOutput,
 } from '../types/orders'
+import type {
+  PaymentSimulationApi,
+  SimulatedPaymentSession,
+} from '../types/payments'
 
 const draftOrder = {
   order_id: 7,
@@ -48,6 +52,19 @@ const draftOutput: OrderDraftResult = {
   replayed: false,
 }
 
+const pendingPayment: SimulatedPaymentSession = {
+  id: 11,
+  order_id: 7,
+  amount_paise: 369,
+  status: 'PENDING',
+  simulated_reference: 'SIM-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  created_at: '2026-01-01T00:00:00+00:00',
+  expires_at: '2030-01-01T00:00:00+00:00',
+  decided_at: null,
+  demo_mode_active: true,
+  simulation_action_token: 'a'.repeat(43),
+}
+
 const clarificationOutput: OrderDraftResult = {
   status: 'needs_clarification',
   order: null,
@@ -78,6 +95,31 @@ function createApi(
     releaseOrderReservation: vi.fn(async (): Promise<OrderActionResult> => ({
       order: cancelledOrder,
       replayed: false,
+    })),
+  }
+}
+
+function createPaymentApi(): PaymentSimulationApi & {
+  createSimulatedPayment: ReturnType<typeof vi.fn>
+  getSimulatedPayment: ReturnType<typeof vi.fn>
+  completeSimulatedPayment: ReturnType<typeof vi.fn>
+} {
+  return {
+    createSimulatedPayment: vi.fn(async (orderId: number) => ({
+      ...pendingPayment,
+      order_id: orderId,
+    })),
+    getSimulatedPayment: vi.fn(async () => pendingPayment),
+    completeSimulatedPayment: vi.fn(async (
+      _paymentId: number,
+      orderId: number,
+      action: 'success' | 'failure',
+    ) => ({
+      ...pendingPayment,
+      order_id: orderId,
+      status: action === 'success' ? 'PAID_SIMULATED' as const : 'PAYMENT_FAILED' as const,
+      decided_at: '2026-01-01T00:01:00+00:00',
+      simulation_action_token: null,
     })),
   }
 }
@@ -132,7 +174,8 @@ describe('Customer order flow', () => {
     expect(within(summary).getByText('2 kg')).toBeInTheDocument()
     expect(within(summary).getAllByText(/Catalogue price:.*₹1\.23/)).toHaveLength(2)
     expect(within(summary).getByText('₹3.69')).toBeInTheDocument()
-    expect(within(summary).getByText(/Stock is checked when you confirm/)).toBeInTheDocument()
+    expect(within(summary).getByText(/confirmation reserves stock/i)).toBeInTheDocument()
+    expect(within(summary).getByText(/does not deduct inventory/i)).toBeInTheDocument()
     expect(within(summary).getByRole('button', { name: 'Confirm order' })).toBeDisabled()
   })
 
@@ -221,7 +264,8 @@ describe('Customer order flow', () => {
   it('requires explicit customer approval and confirms through the backend', async () => {
     const user = userEvent.setup()
     const api = createApi(async () => draftOutput)
-    render(<CustomerChatPage api={api} />)
+    const simulatedPayments = createPaymentApi()
+    render(<CustomerChatPage api={api} paymentApi={simulatedPayments} />)
     await user.type(screen.getByRole('textbox', { name: 'Your order' }), '2 kg chawal')
     await user.click(screen.getByRole('button', { name: 'Send order' }))
 
@@ -234,10 +278,11 @@ describe('Customer order flow', () => {
 
     await user.click(checkbox)
     await user.click(confirmButton)
-    expect(await screen.findByRole('status')).toHaveTextContent(
-      'Stock is reserved. Inventory will not be deducted',
-    )
+    expect(await screen.findByText('SIMULATED PAYMENT — NO REAL MONEY TRANSFERRED'))
+      .toBeInTheDocument()
+    expect(screen.getByText('₹3.69')).toBeInTheDocument()
     expect(api.confirmOrder).toHaveBeenCalledWith(7, expect.any(String))
+    expect(simulatedPayments.createSimulatedPayment).toHaveBeenCalledWith(7, expect.any(String))
   })
 
   it('shows confirmation failures beside the order and retries with the same key', async () => {
@@ -246,7 +291,7 @@ describe('Customer order flow', () => {
     api.confirmOrder
       .mockRejectedValueOnce(new InventoryApiError('server', 'server'))
       .mockResolvedValueOnce({ order: confirmedOrder, replayed: true })
-    render(<CustomerChatPage api={api} />)
+    render(<CustomerChatPage api={api} paymentApi={createPaymentApi()} />)
     await user.type(screen.getByRole('textbox', { name: 'Your order' }), '2 kg chawal')
     await user.click(screen.getByRole('button', { name: 'Send order' }))
     await user.click(await screen.findByRole('checkbox', {
@@ -259,33 +304,31 @@ describe('Customer order flow', () => {
       'The local order service could not complete this request.',
     )
     await user.click(within(summary).getByRole('button', { name: 'Confirm order' }))
-    expect(await screen.findByText(/Stock is reserved/)).toBeInTheDocument()
+    expect(await screen.findByText('SIMULATED PAYMENT — NO REAL MONEY TRANSFERRED'))
+      .toBeInTheDocument()
     expect(api.confirmOrder.mock.calls[0][1]).toBe(api.confirmOrder.mock.calls[1][1])
   })
 
-  it('requires explicit cancellation acknowledgement and releases a reservation', async () => {
+  it('does not offer reservation cancellation while payment is pending', async () => {
     const user = userEvent.setup()
     const api = createApi(async () => draftOutput)
-    render(<CustomerChatPage api={api} />)
+    const simulatedPayments = createPaymentApi()
+    render(<CustomerChatPage api={api} paymentApi={simulatedPayments} />)
     await user.type(screen.getByRole('textbox', { name: 'Your order' }), '2 kg chawal')
     await user.click(screen.getByRole('button', { name: 'Send order' }))
     await user.click(await screen.findByRole('checkbox', {
       name: 'I approve these items and this total',
     }))
     await user.click(screen.getByRole('button', { name: 'Confirm order' }))
-    await screen.findByText(/Stock is reserved/)
+    await screen.findByText('SIMULATED PAYMENT — NO REAL MONEY TRANSFERRED')
+    await user.click(screen.getByRole('button', { name: 'Return to order' }))
 
-    const releaseCheckbox = screen.getByRole('checkbox', {
-      name: 'Cancel this order and release its reservation',
-    })
-    const releaseButton = screen.getByRole('button', { name: 'Cancel and release stock' })
-    expect(releaseButton).toBeDisabled()
-    await user.click(releaseCheckbox)
-    await user.click(releaseButton)
-
-    expect(await screen.findByText(/Reservation released; this order is cancelled/))
+    expect(screen.getByRole('button', { name: 'Continue payment simulation' }))
       .toBeInTheDocument()
-    expect(api.releaseOrderReservation).toHaveBeenCalledWith(7, expect.any(String))
+    expect(screen.queryByRole('checkbox', {
+      name: 'Cancel this order and release its reservation',
+    })).not.toBeInTheDocument()
+    expect(api.releaseOrderReservation).not.toHaveBeenCalled()
   })
 
   it('renders customer input as text, not executable markup', async () => {

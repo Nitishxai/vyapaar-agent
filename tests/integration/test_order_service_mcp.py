@@ -14,7 +14,6 @@ from nitrostack import NitroTestingModule
 
 CREATE_KEY = "10000000-0000-4000-8000-000000000001"
 CONFIRM_KEY = "10000000-0000-4000-8000-000000000002"
-PAYMENT_KEY = "10000000-0000-4000-8000-000000000003"
 
 
 class StubOrderParser:
@@ -93,16 +92,6 @@ async def test_order_service_tools_through_nitrostack_mcp(tmp_path) -> None:
         assert persisted["status"] == "confirmed"
         assert persisted["items"][0]["product_name"] == "Tea"
 
-        paid = await harness.call_tool(
-            "simulate_order_payment_success",
-            {
-                "order_id": draft["order"]["order_id"],
-                "idempotency_key": PAYMENT_KEY,
-            },
-        )
-        assert paid["order"]["status"] == "paid"
-        assert products.get(tea.product_id).stock_quantity == 1
-
         handler = harness.app.mcp_server.request_handlers[types.ListToolsRequest]
         response = await handler(types.ListToolsRequest(method="tools/list"))
         tools = {item.name: item for item in response.root.tools}
@@ -112,13 +101,13 @@ async def test_order_service_tools_through_nitrostack_mcp(tmp_path) -> None:
         "get_order",
         "confirm_order",
         "release_order_reservation",
-        "simulate_order_payment_success",
         "parse_customer_order",
     }.issubset(tools)
     assert tools["create_order_draft"].annotations.read_only_hint is False
     assert tools["get_order"].annotations.read_only_hint is True
     assert tools["confirm_order"].annotations.idempotent_hint is True
-    assert tools["simulate_order_payment_success"].annotations.destructive_hint is True
+    assert "simulate_order_payment_success" not in tools
+    assert products.get(tea.product_id).stock_quantity == 3
     create_properties = tools["create_order_draft"].model_dump(by_alias=True)[
         "inputSchema"
     ]["properties"]

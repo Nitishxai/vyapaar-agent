@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import {
   ArrowUp,
@@ -11,12 +11,18 @@ import {
   customerChatApi,
   InventoryApiError,
 } from '../lib/mcpInventoryApi'
+import { paymentApi as defaultPaymentApi } from '../lib/paymentApi'
+import { SimulatedPaymentPage } from './SimulatedPaymentPage'
 import type {
   CustomerChatApi,
   OrderActionResult,
   OrderDraftResult,
   PersistedOrder,
 } from '../types/orders'
+import type {
+  PaymentSimulationApi,
+  SimulatedPaymentSession,
+} from '../types/payments'
 import {
   OrderInputValidationError,
   OrderResponseValidationError,
@@ -28,11 +34,18 @@ import './CustomerChatPage.css'
 
 interface CustomerChatPageProps {
   api?: CustomerChatApi
+  paymentApi?: PaymentSimulationApi
 }
 
 type ConversationEntry =
   | { id: string; sender: 'customer'; text: string }
-  | { id: string; sender: 'assistant'; output: OrderDraftResult }
+  | {
+    id: string
+    sender: 'assistant'
+    output: OrderDraftResult
+    paymentSession?: SimulatedPaymentSession
+    paymentIdempotencyKey?: string
+  }
 
 interface ChatError {
   message: string
@@ -73,7 +86,10 @@ function formatRupees(paise: number): string {
   return `₹${rupees}.${cents}`
 }
 
-export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProps) {
+export function CustomerChatPage({
+  api = customerChatApi,
+  paymentApi = defaultPaymentApi,
+}: CustomerChatPageProps) {
   const [draft, setDraft] = useState('')
   const [entries, setEntries] = useState<ConversationEntry[]>([])
   const [pendingAction, setPendingAction] = useState<'draft' | 'confirm' | 'release' | null>(null)
@@ -81,6 +97,10 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
   const [actionErrors, setActionErrors] = useState<Record<number, string>>({})
   const [confirmationChecked, setConfirmationChecked] = useState(false)
   const [releaseChecked, setReleaseChecked] = useState(false)
+  const [activePayment, setActivePayment] = useState<{
+    entryId: string
+    order: PersistedOrder
+  } | null>(null)
   const requestInFlight = useRef(false)
   const draftRequest = useRef<{ orderText: string; key: string } | null>(null)
   const confirmationKeys = useRef(new Map<number, string>())
@@ -152,6 +172,44 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
     )))
   }
 
+  const updatePaymentSession = useCallback((
+    entryId: string,
+    paymentSession: SimulatedPaymentSession,
+  ) => {
+    setEntries((current) => current.map((entry) => (
+      entry.id === entryId && entry.sender === 'assistant'
+        ? { ...entry, paymentSession }
+        : entry
+    )))
+  }, [])
+
+  const updatePaymentIdempotencyKey = useCallback((entryId: string, key: string) => {
+    setEntries((current) => current.map((entry) => (
+      entry.id === entryId && entry.sender === 'assistant'
+        ? { ...entry, paymentIdempotencyKey: key }
+        : entry
+    )))
+  }, [])
+
+  function startPaymentSimulation(
+    entryId: string,
+    order: PersistedOrder,
+    startNewSession = false,
+  ) {
+    if (startNewSession) {
+      setEntries((current) => current.map((entry) => (
+        entry.id === entryId && entry.sender === 'assistant'
+          ? {
+            ...entry,
+            paymentSession: undefined,
+            paymentIdempotencyKey: undefined,
+          }
+          : entry
+      )))
+    }
+    setActivePayment({ entryId, order })
+  }
+
   async function confirmOrder(entryId: string, order: PersistedOrder) {
     if (requestInFlight.current) return
     requestInFlight.current = true
@@ -168,6 +226,7 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
         throw new OrderResponseValidationError()
       }
       updateOrder(entryId, result.order)
+      setActivePayment({ entryId, order: result.order })
       confirmationKeys.current.delete(order.order_id)
       setConfirmationChecked(false)
       setSubmitError(null)
@@ -227,10 +286,15 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
   const latestAssistantId = [...entries]
     .reverse()
     .find((entry) => entry.sender === 'assistant')?.id
+  const activeAssistant = activePayment
+    ? entries.find((entry) => entry.id === activePayment.entryId && entry.sender === 'assistant')
+    : undefined
 
   return (
     <div className="customer-chat-page">
-      <a className="chat-skip-link" href="#customer-chat-main">Skip to order chat</a>
+      <a className="chat-skip-link" href="#customer-chat-main">
+        {activePayment ? 'Skip to payment simulation' : 'Skip to order chat'}
+      </a>
       <header className="chat-topbar">
         <a className="chat-brand" href="/" aria-label="Vyapaar Agent home">
           <span className="chat-brand-mark" aria-hidden="true">v.</span>
@@ -240,6 +304,30 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
       </header>
 
       <main id="customer-chat-main" className="chat-main">
+        {activePayment ? (
+          <SimulatedPaymentPage
+            api={paymentApi}
+            initialIdempotencyKey={
+              activeAssistant?.sender === 'assistant'
+                ? activeAssistant.paymentIdempotencyKey
+                : undefined
+            }
+            initialSession={
+              activeAssistant?.sender === 'assistant'
+                ? activeAssistant.paymentSession ?? null
+                : null
+            }
+            onBack={() => setActivePayment(null)}
+            onIdempotencyKeyChange={(key) => (
+              updatePaymentIdempotencyKey(activePayment.entryId, key)
+            )}
+            onPaymentChange={(session) => (
+              updatePaymentSession(activePayment.entryId, session)
+            )}
+            order={activePayment.order}
+          />
+        ) : (
+          <>
         <section className="chat-intro" aria-labelledby="chat-title">
           <h1 id="chat-title">Order from this shop</h1>
           <p>
@@ -313,9 +401,9 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
                           <strong>{formatRupees(order.total_paise)}</strong>
                         </p>
                         <p className="catalogue-disclaimer">
-                          Prices are snapshots from the catalogue. Stock is checked
-                          when you confirm; confirmation reserves stock but does not
-                          deduct it before local payment simulation succeeds.
+                          Prices are snapshots from the catalogue. Confirmation reserves
+                          stock. F07 payment simulation records a test outcome only and
+                          does not deduct inventory.
                         </p>
 
                         {order.status === 'draft'
@@ -353,35 +441,72 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
                             <legend>Order confirmed</legend>
                             <p className="confirmation-status" role="status">
                               <Check size={17} aria-hidden="true" />
-                              Stock is reserved. Inventory will not be deducted until
-                              local payment simulation succeeds.
+                              Stock is reserved. Payment simulation will not deduct
+                              inventory in F07.
                             </p>
+                            {entry.paymentSession && (
+                              <p className="confirmation-status" role="status">
+                                Payment simulation status: {entry.paymentSession.status}.
+                              </p>
+                            )}
                             <div className="confirmation-actions">
-                              <label>
-                                <input
-                                  checked={releaseChecked}
-                                  onChange={(event) => setReleaseChecked(event.target.checked)}
+                              {entry.paymentSession?.status !== 'PAID_SIMULATED' && (
+                                <button
+                                  className="chat-confirm-button"
                                   disabled={pending}
-                                  type="checkbox"
-                                />
-                                Cancel this order and release its reservation
-                              </label>
-                              <button
-                                className="chat-secondary-button"
-                                disabled={!releaseChecked || pending}
-                                onClick={() => releaseReservation(entry.id, order)}
-                                type="button"
-                              >
-                                {pendingAction === 'release' ? 'Releasing...' : 'Cancel and release stock'}
-                              </button>
+                                  onClick={() => startPaymentSimulation(
+                                    entry.id,
+                                    order,
+                                    entry.paymentSession?.status === 'PAYMENT_FAILED'
+                                      || entry.paymentSession?.status === 'EXPIRED',
+                                  )}
+                                  type="button"
+                                >
+                                  {entry.paymentSession?.status === 'PENDING'
+                                    ? 'Continue payment simulation'
+                                    : entry.paymentSession
+                                      ? 'Start another payment simulation'
+                                      : 'Start payment simulation'}
+                                </button>
+                              )}
                             </div>
+                            {entry.paymentSession?.status === 'PAID_SIMULATED' && (
+                              <p className="confirmation-status" role="status">
+                                Success was simulated only. The stock reservation remains;
+                                no inventory was deducted in F07.
+                              </p>
+                            )}
+                            {entry.paymentSession?.status !== 'PENDING'
+                              && entry.paymentSession?.status !== 'PAID_SIMULATED' && (
+                                <div className="confirmation-actions">
+                                  <label>
+                                    <input
+                                      checked={releaseChecked}
+                                      onChange={(event) => setReleaseChecked(event.target.checked)}
+                                      disabled={pending}
+                                      type="checkbox"
+                                    />
+                                    Cancel this order and release its reservation
+                                  </label>
+                                  <button
+                                    className="chat-secondary-button"
+                                    disabled={!releaseChecked || pending}
+                                    onClick={() => releaseReservation(entry.id, order)}
+                                    type="button"
+                                  >
+                                    {pendingAction === 'release'
+                                      ? 'Releasing...'
+                                      : 'Cancel and release stock'}
+                                  </button>
+                                </div>
+                              )}
                           </fieldset>
                         )}
 
                         {order.status === 'paid' && (
                           <p className="confirmation-status" role="status">
                             <Check size={17} aria-hidden="true" />
-                            Local payment simulation succeeded and stock was deducted.
+                            This order is already marked paid in its persisted record.
                           </p>
                         )}
                         {order.status === 'cancelled' && (
@@ -479,11 +604,13 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
             </div>
           </form>
         </section>
+          </>
+        )}
       </main>
 
       <footer className="chat-footer">
-        Order drafts and confirmations are stored locally in SQLite. No payment
-        gateway is connected.
+        Order and simulation records are stored locally in SQLite. No real payment
+        provider is connected and no money is transferred.
       </footer>
     </div>
   )

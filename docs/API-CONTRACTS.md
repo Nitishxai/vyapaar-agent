@@ -89,11 +89,9 @@ returns the existing result; a different key cannot reserve the same order
 again. Confirmation does not decrement `products.stock_quantity`.
 
 `release_order_reservation` requires `confirmation: "RELEASE"` and a UUID key.
-It can cancel a confirmed, unpaid order and remove its reservations atomically.
-The same key is safe to repeat. `simulate_order_payment_success` is a
-local-only test operation, not a payment gateway: it requires a confirmed order
-with intact reservations, atomically decrements stock and marks the order paid.
-Both settlement and release are idempotent and mutually exclusive.
+It can cancel a confirmed order and remove its reservations atomically only
+when no payment is pending or simulated-successful. The same key is safe to
+repeat.
 
 Order data is stored in additive `orders`, `order_items`, and
 `stock_reservations` tables in the same SQLite database. Existing product rows
@@ -102,3 +100,32 @@ and products with active reservations cannot be deleted. Order quantities and
 units are never converted; since the existing catalogue stores stock as integer
 counts without a unit field, shops must maintain stock in the same unit used
 for their product prices and customer requests.
+
+## Simulated payments
+
+The local FastAPI payment routes are mounted at `/api` in the existing
+NitroStack server process. `POST /api/payments/simulated` accepts only
+`order_id` and a UUID `idempotency_key`; it reads `amount_paise` from the
+confirmed SQLite order and does not accept a client-supplied amount. It creates
+a `PENDING` session with a unique `SIM-` reference and a short expiry. Repeating
+the same order and idempotency key returns the same session.
+
+`GET /api/payments/simulated/{id}` returns the session state. The action route
+is `POST /api/payments/simulated/{id}/complete` and accepts `order_id`, an
+explicit `action` of `success` or `failure`, and the one-time
+`simulation_action_token` returned at session creation. Success produces
+`PAID_SIMULATED`; failure produces `PAYMENT_FAILED`; expired sessions become
+`EXPIRED`. Invalid associations, tokens, disabled demo mode, and repeated
+finalization return stable error codes in an `error` object with a request ID.
+
+Set `VYAPAAR_DEMO_MODE=true` in the local server environment to enable
+simulation actions; the default is `false`. Session duration defaults to 300
+seconds and can be set from 1 to 86,400 with `VYAPAAR_PAYMENT_TTL_SECONDS`. The browser never
+sets payment status. Action tokens are stored only as hashes, are not written to
+audit records or logs, and are cleared after finalization. Session state and
+its corresponding audit event are committed in the same SQLite transaction.
+
+Payment simulation does not alter the order state, inventory quantities, or
+stock reservations. F08 owns stock finalization. A simulated-success payment
+prevents the F06 reservation-release operation; failed or expired sessions do
+not deduct stock.

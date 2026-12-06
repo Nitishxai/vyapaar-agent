@@ -8,8 +8,13 @@ version = "0.1.0"
 description = "Zero-cost AI retail operations agent using NitroStack and local Ollama"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "fastapi>=0.115,<1",
     "nitrostack==0.5.0",
 ]
+
+[tool.setuptools.packages.find]
+include = ["apps*"]
+exclude = ["data*", "tests*"]
 
 [project.optional-dependencies]
 dev = [
