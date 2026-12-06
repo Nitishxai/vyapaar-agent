@@ -36,6 +36,11 @@ requests to NitroStack at `http://127.0.0.1:3000`. The existing SQLite database
 remains at `data/inventory.sqlite3`; set `VYAPAAR_INVENTORY_DB_PATH` to use a
 different file.
 
+The MCP server binds to loopback and runs with CORS disabled, DNS-rebinding
+protection enabled, and loopback-only host/origin allowlists. See
+[local security boundaries](docs/SECURITY.md) before changing its transport
+configuration.
+
 ## Local order parsing
 
 The MCP server also provides `parse_customer_order`, which uses the installed
@@ -45,6 +50,18 @@ read-only: it does not create products or modify inventory. It returns parsed
 items only when each product phrase and quantity can be verified in the
 customer's Hindi, Hinglish, or English text; otherwise it asks for
 clarification. The output is a draft and should be checked before use.
+
+The customer chat is available at `http://127.0.0.1:5173/order` while the Vite
+web app is running. It sends messages through the existing same-origin MCP
+proxy to `parse_customer_order`; the browser never calls Ollama directly. The
+page displays parser evidence and clarification results, but does not check
+catalogue prices or stock, save an order, or start a payment. Confirming the
+draft is only a local acknowledgement.
+
+The frozen plan specifies Next.js and a FastAPI REST/SSE application. This
+repository still uses Vite/React and the existing NitroStack MCP transport; F05
+uses that current transport rather than adding a second backend or migrating
+frameworks.
 
 Run backend and frontend tests:
 

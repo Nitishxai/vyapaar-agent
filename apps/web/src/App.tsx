@@ -6,6 +6,7 @@ import {
   ChevronRight,
   CircleHelp,
   LoaderCircle,
+  MessageSquareText,
   PackageOpen,
   Pencil,
   Plus,
@@ -21,7 +22,7 @@ import { DeleteProductDialog } from './components/DeleteProductDialog'
 import { ProductDetailsPanel } from './components/ProductDetailsPanel'
 import { ProductFormDialog } from './components/ProductFormDialog'
 import { StockStatus } from './components/StockStatus'
-import { inventoryApi } from './lib/mcpInventoryApi'
+import { InventoryApiError, inventoryApi } from './lib/mcpInventoryApi'
 import type {
   InventoryApi,
   Product,
@@ -35,6 +36,7 @@ interface AppProps {
 
 type FormMode = 'create' | 'edit' | null
 type StockFilter = 'all' | 'low'
+type ConnectionState = 'connecting' | 'connected' | 'disconnected' | 'error'
 
 const currency = new Intl.NumberFormat('en-IN', {
   style: 'currency',
@@ -46,12 +48,22 @@ function messageFrom(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
 }
 
+function connectionStateFor(error: unknown): ConnectionState {
+  return error instanceof InventoryApiError
+    && (error.kind === 'server' || error.kind === 'protocol')
+    ? 'error'
+    : 'disconnected'
+}
+
 function App({ api = inventoryApi }: AppProps) {
   const [products, setProducts] = useState<Product[]>([])
   const [productCount, setProductCount] = useState(0)
   const [lowStockCount, setLowStockCount] = useState(0)
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null)
+  const [connectionState, setConnectionState] = useState<ConnectionState>('connecting')
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [hasLoadedData, setHasLoadedData] = useState(false)
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -66,32 +78,80 @@ function App({ api = inventoryApi }: AppProps) {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null)
-  const hasLoadedData = useRef(false)
+  const hasLoadedDataRef = useRef(false)
+  const refreshSequence = useRef(0)
+  const savingRef = useRef(false)
+  const deletingRef = useRef(false)
 
-  const refresh = useCallback(async (showLoading = false) => {
-    if (showLoading) setLoading(true)
+  const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current
+
     try {
-      const [all, low, info] = await Promise.all([
-        api.listProducts(),
-        api.getLowStockProducts(),
-        api.getServerInfo(),
+      const [allResult, lowResult, infoResult] = await Promise.allSettled([
+        Promise.resolve().then(() => api.listProducts()),
+        Promise.resolve().then(() => api.getLowStockProducts()),
+        Promise.resolve().then(() => api.getServerInfo()),
       ])
+
+      if (sequence !== refreshSequence.current) return
+
+      if (allResult.status === 'rejected') {
+        const message = messageFrom(allResult.reason)
+        setConnectionState(connectionStateFor(allResult.reason))
+        if (!hasLoadedDataRef.current) setLoadError(message)
+        else setActionError(`Could not refresh inventory. Showing the last loaded data: ${message}`)
+        return
+      }
+
+      const all = allResult.value
+      const warnings: string[] = []
       setProducts(all.products)
       setProductCount(all.count)
-      setLowStockCount(low.count)
-      setServerInfo(info)
-      hasLoadedData.current = true
-    } catch (error) {
-      const message = messageFrom(error)
-      if (!hasLoadedData.current) setLoadError(message)
-      else setActionError(`Could not refresh inventory: ${message}`)
+      if (lowResult.status === 'fulfilled') {
+        setLowStockCount(lowResult.value.count)
+      } else {
+        setLowStockCount(all.products.filter((product) => product.is_low_stock).length)
+        warnings.push(`Low-stock alerts could not refresh: ${messageFrom(lowResult.reason)}`)
+      }
+      if (infoResult.status === 'fulfilled') {
+        setServerInfo(infoResult.value)
+      } else {
+        setServerInfo(null)
+        warnings.push(`Server details could not refresh: ${messageFrom(infoResult.reason)}`)
+      }
+
+      hasLoadedDataRef.current = true
+      setHasLoadedData(true)
+      setLoadError('')
+      setActionError(warnings.join(' '))
+      setConnectionState(warnings.length > 0 ? 'error' : 'connected')
     } finally {
-      setLoading(false)
+      if (sequence === refreshSequence.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }, [api])
 
-  useEffect(() => {
+  function beginRefresh() {
+    setConnectionState('connecting')
+    if (hasLoadedDataRef.current) setRefreshing(true)
+    else setLoading(true)
+  }
+
+  function refreshFromUser() {
+    beginRefresh()
     void refresh()
+  }
+
+  useEffect(() => {
+    let active = true
+    queueMicrotask(() => {
+      if (active) void refresh()
+    })
+    return () => {
+      active = false
+    }
   }, [refresh])
 
   useEffect(() => {
@@ -124,11 +184,14 @@ function App({ api = inventoryApi }: AppProps) {
   )
 
   const closeForm = useCallback(() => {
+    if (savingRef.current) return
     setFormMode(null)
     setEditingProduct(undefined)
   }, [])
 
-  const closeDelete = useCallback(() => setDeleteTarget(null), [])
+  const closeDelete = useCallback(() => {
+    if (!deletingRef.current) setDeleteTarget(null)
+  }, [])
 
   async function showProduct(productId: number) {
     setSelectedProductId(productId)
@@ -137,8 +200,10 @@ function App({ api = inventoryApi }: AppProps) {
     setActionError('')
     try {
       setSelectedProduct(await api.getProduct(productId))
+      setConnectionState('connected')
     } catch (error) {
       setActionError(`Could not load product details: ${messageFrom(error)}`)
+      setConnectionState(connectionStateFor(error))
       setSelectedProductId(null)
     } finally {
       setDetailLoading(false)
@@ -160,20 +225,27 @@ function App({ api = inventoryApi }: AppProps) {
   }
 
   async function saveProduct(input: ProductInput) {
+    if (savingRef.current) return
+    savingRef.current = true
     setSaving(true)
     setActionError('')
     try {
       const saved = formMode === 'edit' && editingProduct
         ? await api.updateProduct({ ...input, product_id: editingProduct.product_id })
         : await api.createProduct(input)
-      closeForm()
+      setFormMode(null)
+      setEditingProduct(undefined)
+      setConnectionState('connected')
       setToast(formMode === 'edit' ? `${saved.name} updated.` : `${saved.name} added to inventory.`)
+      beginRefresh()
       await refresh()
       setSelectedProductId(saved.product_id)
       setSelectedProduct(saved)
     } catch (error) {
-      setActionError(`Could not save product: ${messageFrom(error)}`)
+      setConnectionState(connectionStateFor(error))
+      setActionError(`Could not save product. Your entries are preserved: ${messageFrom(error)}`)
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
   }
@@ -186,18 +258,23 @@ function App({ api = inventoryApi }: AppProps) {
   }
 
   async function confirmDelete() {
-    if (!deleteTarget) return
+    if (!deleteTarget || deletingRef.current) return
+    deletingRef.current = true
     setDeleting(true)
     setActionError('')
     try {
       await api.deleteProduct(deleteTarget.product_id, 'DELETE')
       const deletedName = deleteTarget.name
-      closeDelete()
+      setDeleteTarget(null)
+      setConnectionState('connected')
       setToast(`${deletedName} deleted.`)
+      beginRefresh()
       await refresh()
     } catch (error) {
-      setActionError(`Could not delete product: ${messageFrom(error)}`)
+      setConnectionState(connectionStateFor(error))
+      setActionError(`Could not delete product. Refresh inventory before trying again: ${messageFrom(error)}`)
     } finally {
+      deletingRef.current = false
       setDeleting(false)
     }
   }
@@ -207,11 +284,24 @@ function App({ api = inventoryApi }: AppProps) {
     document.getElementById('product-search')?.focus()
   }
 
-  const noProducts = products.length === 0 && !loading && !loadError
+  const noProducts = hasLoadedData && products.length === 0
   const noSearchMatches = products.length > 0 && visibleProducts.length === 0
+  const connectionLabels: Record<ConnectionState, string> = {
+    connecting: 'Connecting to server',
+    connected: 'Local server connected',
+    disconnected: 'Server unavailable',
+    error: 'Server returned an error',
+  }
+  const connectionLabel = connectionLabels[connectionState]
+  const connectionIcon = connectionState === 'connected'
+    ? <Wifi size={15} aria-hidden="true" />
+    : connectionState === 'connecting'
+      ? <LoaderCircle className="spin" size={15} aria-hidden="true" />
+      : <WifiOff size={15} aria-hidden="true" />
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">Skip to main content</a>
       <header className="topbar">
         <a className="brand" href="/" aria-label="Vyapaar Agent home">
           <span className="brand-mark" aria-hidden="true">v.</span>
@@ -219,17 +309,26 @@ function App({ api = inventoryApi }: AppProps) {
         </a>
         <nav className="main-nav" aria-label="Main navigation">
           <span className="nav-item nav-item--active"><PackageOpen size={17} aria-hidden="true" />Inventory</span>
+          <a className="nav-item nav-item--link" href="/order">
+            <MessageSquareText size={17} aria-hidden="true" />
+            Customer chat
+          </a>
         </nav>
         <div className="topbar-right">
-          <span className={`connection-pill ${serverInfo ? 'connection-pill--online' : ''}`}>
-            {serverInfo ? <Wifi size={15} aria-hidden="true" /> : <WifiOff size={15} aria-hidden="true" />}
-            <span>{serverInfo ? 'Local server connected' : 'Connecting to server'}</span>
+          <span
+            className={`connection-pill connection-pill--${connectionState}`}
+            role="status"
+            aria-live="polite"
+            aria-label={connectionLabel}
+          >
+            {connectionIcon}
+            <span>{connectionLabel}</span>
           </span>
           <span className="avatar" aria-label="Local workspace">V</span>
         </div>
       </header>
 
-      <main className="workspace">
+      <main id="main-content" className="workspace" tabIndex={-1}>
         <div className="page-heading">
           <div>
             <h1>Inventory</h1>
@@ -245,16 +344,14 @@ function App({ api = inventoryApi }: AppProps) {
           <div className="notice notice--error" role="alert">
             <WifiOff size={19} aria-hidden="true" />
             <div><strong>Inventory is unavailable</strong><span>{loadError}</span></div>
-            <button className="button button--quiet" onClick={() => {
-              setLoadError('')
-              void refresh(true)
-            }}>
-              <RefreshCw size={15} aria-hidden="true" /> Retry
+            <button className="button button--quiet" onClick={refreshFromUser} disabled={loading}>
+              <RefreshCw size={15} aria-hidden="true" className={loading ? 'spin' : ''} />
+              {loading ? 'Retrying…' : 'Retry'}
             </button>
           </div>
         )}
 
-        {actionError && (
+        {actionError && !formMode && !deleteTarget && (
           <div className="notice notice--error action-notice" role="alert">
             <AlertTriangle size={18} aria-hidden="true" />
             <span>{actionError}</span>
@@ -275,15 +372,15 @@ function App({ api = inventoryApi }: AppProps) {
           </section>
         )}
 
-        <section className="summary-grid" aria-label="Inventory summary">
+        <section className="summary-grid" aria-label="Inventory summary" aria-busy={loading}>
           <article className="summary-tile summary-tile--products">
             <span className="summary-label">Total products</span>
-            <strong className="summary-value">{loading ? '—' : productCount.toLocaleString('en-IN')}</strong>
+            <strong className="summary-value">{hasLoadedData ? productCount.toLocaleString('en-IN') : '—'}</strong>
             <span className="summary-detail"><PackageOpen size={15} aria-hidden="true" />In your catalogue</span>
           </article>
           <article className="summary-tile summary-tile--stock">
             <span className="summary-label">Units in stock</span>
-            <strong className="summary-value">{loading ? '—' : totalStock.toLocaleString('en-IN')}</strong>
+            <strong className="summary-value">{hasLoadedData ? totalStock.toLocaleString('en-IN') : '—'}</strong>
             <span className="summary-detail"><ArrowDownUp size={15} aria-hidden="true" />Across all products</span>
           </article>
           <button
@@ -292,21 +389,27 @@ function App({ api = inventoryApi }: AppProps) {
             aria-pressed={filter === 'low'}
           >
             <span className="summary-label">Low stock</span>
-            <strong className="summary-value">{loading ? '—' : lowStockCount.toLocaleString('en-IN')}</strong>
+            <strong className="summary-value">{hasLoadedData ? lowStockCount.toLocaleString('en-IN') : '—'}</strong>
             <span className="summary-detail"><AlertTriangle size={15} aria-hidden="true" />At or below threshold</span>
             <span className="tile-arrow"><ChevronRight size={17} aria-hidden="true" /></span>
           </button>
         </section>
 
-        <section className="catalogue" aria-labelledby="catalogue-title">
+        <section className="catalogue" aria-labelledby="catalogue-title" aria-busy={loading || refreshing}>
           <div className="catalogue-heading">
             <div>
               <h2 id="catalogue-title">Product catalogue</h2>
-              <p>{loading ? 'Loading your products…' : `${visibleProducts.length} of ${productCount} products`}</p>
+              <p>
+                {loading
+                  ? 'Loading your products…'
+                  : !hasLoadedData
+                    ? 'Inventory data unavailable'
+                    : `${visibleProducts.length} of ${productCount} products`}
+              </p>
             </div>
-            <button className="button button--outline" onClick={() => void refresh(true)} disabled={loading}>
-              <RefreshCw size={15} aria-hidden="true" className={loading ? 'spin' : ''} />
-              Refresh
+            <button className="button button--outline" onClick={refreshFromUser} disabled={loading || refreshing}>
+              <RefreshCw size={15} aria-hidden="true" className={refreshing ? 'spin' : ''} />
+              {refreshing ? 'Refreshing…' : 'Refresh'}
             </button>
           </div>
           <div className="catalogue-toolbar">
@@ -358,7 +461,7 @@ function App({ api = inventoryApi }: AppProps) {
                 </tr>
               </thead>
               <tbody>
-                {loading && Array.from({ length: 5 }, (_, index) => (
+                {loading && !hasLoadedData && Array.from({ length: 5 }, (_, index) => (
                   <tr className="skeleton-row" key={`skeleton-${index}`} aria-hidden="true">
                     <td><span className="skeleton skeleton--product" /></td>
                     <td><span className="skeleton skeleton--sku" /></td>
@@ -409,7 +512,7 @@ function App({ api = inventoryApi }: AppProps) {
             </table>
           </div>
 
-          {!loading && noProducts && (
+          {noProducts && (
             <div className="empty-state">
               <div className="empty-symbol"><PackageOpen size={25} aria-hidden="true" /></div>
               <h3>Your inventory starts here</h3>
@@ -419,7 +522,7 @@ function App({ api = inventoryApi }: AppProps) {
               </button>
             </div>
           )}
-          {!loading && noSearchMatches && (
+          {noSearchMatches && (
             <div className="empty-state empty-state--compact">
               <div className="empty-symbol"><Search size={22} aria-hidden="true" /></div>
               <h3>{filter === 'low' && !search ? 'Nothing needs restocking' : 'No products found'}</h3>
@@ -431,16 +534,28 @@ function App({ api = inventoryApi }: AppProps) {
               )}
             </div>
           )}
-          {!loading && products.length > 0 && (
+          {hasLoadedData && products.length > 0 && (
             <div className="table-footer">
               <span>Showing {visibleProducts.length} {visibleProducts.length === 1 ? 'product' : 'products'}</span>
-              <span>Inventory synced from your local database <Check size={14} aria-hidden="true" /></span>
+              <span>
+                {connectionState === 'connected'
+                  ? 'Inventory synced from your local database'
+                  : 'Showing the last successful inventory snapshot'}
+                {connectionState === 'connected' && <Check size={14} aria-hidden="true" />}
+              </span>
             </div>
           )}
         </section>
 
         <footer className="workspace-footer">
-          <span><span className={`connection-dot ${serverInfo ? '' : 'connection-dot--off'}`} />{serverInfo ? `Connected to NitroStack ${serverInfo.nitrostack_version}` : 'Waiting for the local inventory server'}</span>
+          <span>
+            <span className={`connection-dot ${connectionState === 'disconnected' ? 'connection-dot--off' : ''} ${connectionState === 'error' ? 'connection-dot--error' : ''}`} />
+            {connectionState === 'connected'
+              ? serverInfo
+                ? `Connected to NitroStack ${serverInfo.nitrostack_version}`
+                : 'Connected to local inventory'
+              : connectionLabel}
+          </span>
           <span>Vyapaar Agent · Local inventory</span>
         </footer>
       </main>
@@ -464,7 +579,9 @@ function App({ api = inventoryApi }: AppProps) {
           key={`${formMode}-${editingProduct?.product_id ?? 'new'}`}
           product={formMode === 'edit' ? editingProduct : undefined}
           saving={saving}
+          error={actionError}
           onClose={closeForm}
+          onRefresh={refreshFromUser}
           onSubmit={saveProduct}
         />
       )}
@@ -472,12 +589,14 @@ function App({ api = inventoryApi }: AppProps) {
         <DeleteProductDialog
           product={deleteTarget}
           deleting={deleting}
+          error={actionError}
           onClose={closeDelete}
+          onRefresh={refreshFromUser}
           onConfirm={confirmDelete}
         />
       )}
       {toast && (
-        <div className="toast-message" role="status" aria-live="polite">
+        <div className="toast-message" role="status" aria-live="polite" aria-label={toast}>
           <Check size={17} aria-hidden="true" />{toast}
           <button className="icon-button" aria-label="Dismiss notification" onClick={() => setToast('')}>×</button>
         </div>

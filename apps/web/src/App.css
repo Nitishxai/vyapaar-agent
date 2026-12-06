@@ -1,6 +1,29 @@
 .app-shell {
   min-height: 100vh;
+  overflow-x: clip;
   background: var(--canvas);
+}
+
+.skip-link {
+  position: absolute;
+  z-index: 20;
+  top: 8px;
+  left: 8px;
+  padding: 9px 12px;
+  color: var(--lime-ink);
+  background: var(--lime);
+  border-radius: 4px;
+  text-decoration: none;
+  transform: translateY(-150%);
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+#main-content:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .topbar {
@@ -69,6 +92,14 @@
   color: var(--ink);
 }
 
+.nav-item--link {
+  text-decoration: none;
+}
+
+.nav-item--link:hover {
+  color: var(--ink);
+}
+
 .nav-item--active::after {
   position: absolute;
   right: 0;
@@ -95,8 +126,17 @@
   color: var(--amber);
 }
 
-.connection-pill--online svg {
+.connection-pill--connected svg {
   color: var(--lime);
+}
+
+.connection-pill--disconnected svg,
+.connection-pill--connecting svg {
+  color: var(--amber);
+}
+
+.connection-pill--error svg {
+  color: var(--red);
 }
 
 .avatar {
@@ -495,6 +535,8 @@
 
 .table-scroll {
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  contain: paint;
   scrollbar-color: #505059 #17171b;
   scrollbar-width: thin;
 }
@@ -758,6 +800,10 @@
   background: var(--amber);
 }
 
+.connection-dot--error {
+  background: var(--red);
+}
+
 .notice {
   min-height: 58px;
   gap: 12px;
@@ -865,6 +911,7 @@
   width: min(100%, 510px);
   max-height: min(90vh, 850px);
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 26px;
   color: var(--ink);
   background: #1a1a20;
