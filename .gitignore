@@ -223,3 +223,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+!/apps/web/src/lib/
+!/apps/web/src/lib/mcpInventoryApi.ts
