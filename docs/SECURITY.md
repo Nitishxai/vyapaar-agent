@@ -17,5 +17,7 @@ project does not provide user authentication or authorization and is not
 configured for LAN or public exposure.
 
 Inventory SQL values are parameterized, and SQLite writes use transactions.
+Database exceptions are logged locally and returned to MCP clients as a
+generic database-access error without exposing the configured filesystem path.
 Order parsing contacts only the configured local Ollama endpoint and does not
 write inventory data.

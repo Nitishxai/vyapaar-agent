@@ -1,9 +1,10 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 
 interface ModalProps {
   title: string
   description?: string
   onClose: () => void
+  dismissible?: boolean
   className?: string
   children: ReactNode
 }
@@ -12,10 +13,17 @@ export function Modal({
   title,
   description,
   onClose,
+  dismissible = true,
   className = '',
   children,
 }: ModalProps) {
   const dialogRef = useRef<HTMLElement>(null)
+  const onCloseRef = useRef(onClose)
+  const dismissibleRef = useRef(dismissible)
+  useLayoutEffect(() => {
+    onCloseRef.current = onClose
+    dismissibleRef.current = dismissible
+  }, [dismissible, onClose])
 
   useEffect(() => {
     const previousFocus = document.activeElement as HTMLElement | null
@@ -23,12 +31,13 @@ export function Modal({
     const firstControl = dialog?.querySelector<HTMLElement>(
       'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
     )
-    firstControl?.focus()
+    if (firstControl) firstControl.focus()
+    else dialog?.focus()
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && dismissibleRef.current) {
         event.preventDefault()
-        onClose()
+        onCloseRef.current()
         return
       }
 
@@ -38,10 +47,20 @@ export function Modal({
           'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]',
         ),
       )
-      if (controls.length === 0) return
+      if (controls.length === 0) {
+        event.preventDefault()
+        dialog.focus()
+        return
+      }
 
       const first = controls[0]
       const last = controls[controls.length - 1]
+      if (!dialog.contains(document.activeElement)) {
+        event.preventDefault()
+        const target = event.shiftKey ? last : first
+        target.focus()
+        return
+      }
       if (event.shiftKey && document.activeElement === first) {
         event.preventDefault()
         last.focus()
@@ -56,19 +75,22 @@ export function Modal({
       document.removeEventListener('keydown', handleKeyDown)
       previousFocus?.focus()
     }
-  }, [onClose])
+  }, [])
 
   return (
     <div
       className="dialog-scrim"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget && dismissibleRef.current) {
+          onCloseRef.current()
+        }
       }}
     >
       <section
         ref={dialogRef}
         className={`dialog ${className}`.trim()}
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-labelledby="dialog-title"
         aria-describedby={description ? 'dialog-description' : undefined}

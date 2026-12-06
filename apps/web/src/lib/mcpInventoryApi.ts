@@ -126,7 +126,7 @@ function createBrowserClient(requestTimeoutMs = MCP_REQUEST_TIMEOUT_MS): Promise
   return client.connect(transport, { timeout: requestTimeoutMs }).then(() => client)
 }
 
-function readToolResult<T>(result: CallToolResult): T {
+function readToolResult(result: CallToolResult): unknown {
   if (result.isError) {
     const message = result.content
       .filter((item) => item.type === 'text')
@@ -138,8 +138,8 @@ function readToolResult<T>(result: CallToolResult): T {
     )
   }
 
-  if (result.structuredContent) {
-    return result.structuredContent as T
+  if (result.structuredContent !== undefined) {
+    return result.structuredContent
   }
 
   const text = result.content.find((item) => item.type === 'text')?.text
@@ -148,7 +148,7 @@ function readToolResult<T>(result: CallToolResult): T {
   }
 
   try {
-    return JSON.parse(text) as T
+    return JSON.parse(text) as unknown
   } catch {
     throw new InventoryApiError('The inventory server returned an invalid response.', 'protocol')
   }
@@ -161,6 +161,114 @@ function isCallToolResult(result: unknown): result is CallToolResult {
     'content' in result &&
     Array.isArray(result.content)
   )
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function invalidInventoryResponse(): never {
+  throw new InventoryApiError(
+    'The inventory server returned an invalid response. Refresh inventory to verify whether the operation completed.',
+    'protocol',
+  )
+}
+
+function parseProduct(value: unknown): Product {
+  if (!isRecord(value)) return invalidInventoryResponse()
+
+  const {
+    product_id,
+    name,
+    sku,
+    unit_price,
+    stock_quantity,
+    low_stock_threshold,
+    is_low_stock,
+    created_at,
+    updated_at,
+  } = value
+  if (
+    !isNonNegativeSafeInteger(product_id)
+    || product_id === 0
+    || typeof name !== 'string'
+    || !name.trim()
+    || typeof sku !== 'string'
+    || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(sku)
+    || typeof unit_price !== 'number'
+    || !Number.isFinite(unit_price)
+    || unit_price < 0
+    || !isNonNegativeSafeInteger(stock_quantity)
+    || !isNonNegativeSafeInteger(low_stock_threshold)
+    || typeof is_low_stock !== 'boolean'
+    || is_low_stock !== (stock_quantity <= low_stock_threshold)
+    || typeof created_at !== 'string'
+    || !Number.isFinite(Date.parse(created_at))
+    || typeof updated_at !== 'string'
+    || !Number.isFinite(Date.parse(updated_at))
+  ) {
+    return invalidInventoryResponse()
+  }
+
+  return {
+    product_id,
+    name,
+    sku,
+    unit_price,
+    stock_quantity,
+    low_stock_threshold,
+    is_low_stock,
+    created_at,
+    updated_at,
+  }
+}
+
+function parseProductList(value: unknown): ProductList {
+  if (
+    !isRecord(value)
+    || !Array.isArray(value.products)
+    || !isNonNegativeSafeInteger(value.count)
+  ) {
+    return invalidInventoryResponse()
+  }
+
+  const products = value.products.map(parseProduct)
+  if (
+    products.length !== value.count
+    || new Set(products.map((product) => product.product_id)).size !== products.length
+  ) {
+    return invalidInventoryResponse()
+  }
+
+  return { products, count: value.count }
+}
+
+function requireServerInfoString(
+  value: Record<string, unknown>,
+  field: keyof ServerInfo,
+): string {
+  const fieldValue = value[field]
+  if (typeof fieldValue !== 'string' || !fieldValue.trim()) {
+    return invalidInventoryResponse()
+  }
+  return fieldValue
+}
+
+function parseServerInfo(value: unknown): ServerInfo {
+  if (!isRecord(value)) return invalidInventoryResponse()
+  return {
+    application: requireServerInfoString(value, 'application'),
+    application_version: requireServerInfoString(value, 'application_version'),
+    python_version: requireServerInfoString(value, 'python_version'),
+    python_implementation: requireServerInfoString(value, 'python_implementation'),
+    runtime: requireServerInfoString(value, 'runtime'),
+    nitrostack_version: requireServerInfoString(value, 'nitrostack_version'),
+    status: requireServerInfoString(value, 'status'),
+  }
 }
 
 export class NitroStackInventoryApi implements InventoryApi, CustomerChatApi {
@@ -228,12 +336,12 @@ export class NitroStackInventoryApi implements InventoryApi, CustomerChatApi {
     return tools.map((tool) => tool.name)
   }
 
-  private async call<T>(
+  private async call(
     name: string,
     args: Record<string, unknown>,
     retryable = false,
     timeoutMs = this.timeoutMs,
-  ): Promise<T> {
+  ): Promise<unknown> {
     const attempts = retryable ? MAX_READ_ATTEMPTS : 1
 
     for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -251,7 +359,7 @@ export class NitroStackInventoryApi implements InventoryApi, CustomerChatApi {
             'protocol',
           )
         }
-        return readToolResult<T>(result)
+        return readToolResult(result)
       } catch (error) {
         if (
           error instanceof InventoryApiError
@@ -282,40 +390,53 @@ export class NitroStackInventoryApi implements InventoryApi, CustomerChatApi {
     throw new InventoryApiError('The MCP request exhausted its retry limit.', 'connection')
   }
 
-  listProducts(): Promise<ProductList> {
-    return this.call<ProductList>('list_products', {}, true)
+  async listProducts(): Promise<ProductList> {
+    return parseProductList(await this.call('list_products', {}, true))
   }
 
-  getLowStockProducts(): Promise<ProductList> {
-    return this.call<ProductList>('get_low_stock_products', {}, true)
+  async getLowStockProducts(): Promise<ProductList> {
+    return parseProductList(await this.call('get_low_stock_products', {}, true))
   }
 
-  getProduct(productId: number): Promise<Product> {
-    return this.call<Product>('get_product', { product_id: productId }, true)
+  async getProduct(productId: number): Promise<Product> {
+    const product = parseProduct(
+      await this.call('get_product', { product_id: productId }, true),
+    )
+    if (product.product_id !== productId) return invalidInventoryResponse()
+    return product
   }
 
-  createProduct(input: ProductInput): Promise<Product> {
-    return this.call<Product>('create_product', { ...input })
+  async createProduct(input: ProductInput): Promise<Product> {
+    return parseProduct(await this.call('create_product', { ...input }))
   }
 
-  updateProduct(input: ProductChanges): Promise<Product> {
-    return this.call<Product>('update_product', { ...input })
+  async updateProduct(input: ProductChanges): Promise<Product> {
+    const product = parseProduct(await this.call('update_product', { ...input }))
+    if (product.product_id !== input.product_id) return invalidInventoryResponse()
+    return product
   }
 
   async deleteProduct(productId: number, confirmation: 'DELETE'): Promise<void> {
-    await this.call<{ deleted: boolean; product_id: number }>('delete_product', {
+    const result = await this.call('delete_product', {
       product_id: productId,
       confirmation,
     })
+    if (
+      !isRecord(result)
+      || result.deleted !== true
+      || result.product_id !== productId
+    ) {
+      invalidInventoryResponse()
+    }
   }
 
-  getServerInfo(): Promise<ServerInfo> {
-    return this.call<ServerInfo>('get_server_info', {}, true)
+  async getServerInfo(): Promise<ServerInfo> {
+    return parseServerInfo(await this.call('get_server_info', {}, true))
   }
 
   async parseCustomerOrder(orderText: string): Promise<OrderParseOutput> {
     const normalizedText = validateOrderText(orderText)
-    const result = await this.call<unknown>(
+    const result = await this.call(
       'parse_customer_order',
       { order_text: normalizedText },
     )

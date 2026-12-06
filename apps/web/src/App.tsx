@@ -80,6 +80,7 @@ function App({ api = inventoryApi }: AppProps) {
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null)
   const hasLoadedDataRef = useRef(false)
   const refreshSequence = useRef(0)
+  const detailRequestSequence = useRef(0)
   const savingRef = useRef(false)
   const deletingRef = useRef(false)
 
@@ -193,34 +194,47 @@ function App({ api = inventoryApi }: AppProps) {
     if (!deletingRef.current) setDeleteTarget(null)
   }, [])
 
+  function clearProductDetails() {
+    detailRequestSequence.current += 1
+    setSelectedProductId(null)
+    setSelectedProduct(null)
+    setDetailLoading(false)
+  }
+
   async function showProduct(productId: number) {
+    const requestSequence = ++detailRequestSequence.current
     setSelectedProductId(productId)
     setSelectedProduct(null)
     setDetailLoading(true)
     setActionError('')
     try {
-      setSelectedProduct(await api.getProduct(productId))
+      const product = await api.getProduct(productId)
+      if (requestSequence !== detailRequestSequence.current) return
+      setSelectedProduct(product)
       setConnectionState('connected')
     } catch (error) {
+      if (requestSequence !== detailRequestSequence.current) return
       setActionError(`Could not load product details: ${messageFrom(error)}`)
       setConnectionState(connectionStateFor(error))
       setSelectedProductId(null)
     } finally {
-      setDetailLoading(false)
+      if (requestSequence === detailRequestSequence.current) {
+        setDetailLoading(false)
+      }
     }
   }
 
   function startCreate() {
+    clearProductDetails()
     setActionError('')
     setEditingProduct(undefined)
     setFormMode('create')
   }
 
   function startEdit(product: Product) {
+    clearProductDetails()
     setActionError('')
     setEditingProduct(product)
-    setSelectedProductId(null)
-    setSelectedProduct(null)
     setFormMode('edit')
   }
 
@@ -251,8 +265,7 @@ function App({ api = inventoryApi }: AppProps) {
   }
 
   function askDelete(product: Product) {
-    setSelectedProductId(null)
-    setSelectedProduct(null)
+    clearProductDetails()
     setDeleteTarget(product)
     setActionError('')
   }
@@ -569,7 +582,7 @@ function App({ api = inventoryApi }: AppProps) {
       {selectedProduct && (
         <ProductDetailsPanel
           product={selectedProduct}
-          onClose={() => { setSelectedProduct(null); setSelectedProductId(null) }}
+          onClose={clearProductDetails}
           onEdit={() => startEdit(selectedProduct)}
           onDelete={() => askDelete(selectedProduct)}
         />

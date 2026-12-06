@@ -1,4 +1,6 @@
 import os
+import sqlite3
+from typing import NoReturn
 
 import httpx
 import pytest
@@ -9,6 +11,27 @@ from apps.mcp_server.inventory.inventory_repository import ProductRepository
 from apps.mcp_server.main import LocalMcpApplication, configure_local_transport_security
 from apps.mcp_server.transport_security import LocalTransportSecurityMiddleware
 from nitrostack import NitroTestingModule
+
+
+@pytest.mark.asyncio
+async def test_mcp_database_errors_do_not_expose_filesystem_paths(tmp_path, monkeypatch) -> None:
+    database_path = tmp_path / "private" / "inventory.sqlite3"
+    repository = ProductRepository(database_path)
+
+    def fail_list_products() -> NoReturn:
+        raise sqlite3.OperationalError(f"unable to open database at {database_path}")
+
+    monkeypatch.setattr(repository, "list_products", fail_list_products)
+    async with await NitroTestingModule.create(
+        AppModule, overrides={ProductRepository: repository}
+    ) as harness:
+        result = await harness.call_tool("list_products", {})
+
+    assert result == (
+        "The inventory database operation failed. "
+        "Check local database access and retry."
+    )
+    assert str(database_path) not in result
 
 
 @pytest.mark.asyncio

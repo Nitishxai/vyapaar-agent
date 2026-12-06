@@ -59,6 +59,19 @@ def test_stock_and_threshold_must_be_non_negative_integers() -> None:
         product(unit_price=True)
 
 
+def test_unit_price_accepts_cents_and_rejects_excess_decimal_precision(tmp_path) -> None:
+    repository = ProductRepository(tmp_path / "inventory.sqlite3")
+    created = repository.create(product(unit_price=1.23))
+    persisted = repository.get(created.product_id)
+    assert persisted is not None
+    assert persisted.unit_price == 1.23
+
+    with pytest.raises(ValidationError, match="at most two decimal places"):
+        product(unit_price=1.231)
+    with pytest.raises(ValidationError, match="at most two decimal places"):
+        ProductUpdateInput(product_id=created.product_id, unit_price=1.231)
+
+
 def test_duplicate_skus_are_rejected_case_insensitively(tmp_path) -> None:
     repository = ProductRepository(tmp_path / "inventory.sqlite3")
     repository.create(product())
@@ -105,3 +118,60 @@ def test_sqlite_rejects_negative_stock_even_without_pydantic(tmp_path) -> None:
                 VALUES ('Invalid', 'INVALID', 1, -1, 0, 'now', 'now')
                 """
             )
+
+
+def test_database_open_failure_is_reported_instead_of_returning_empty_data(tmp_path) -> None:
+    database_path = tmp_path / "not-a-database"
+    database_path.mkdir()
+
+    with pytest.raises(sqlite3.OperationalError):
+        ProductRepository(database_path)
+
+
+def test_failed_insert_rolls_back_without_creating_a_partial_product(tmp_path) -> None:
+    database_path = tmp_path / "inventory.sqlite3"
+    repository = ProductRepository(database_path)
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            CREATE TRIGGER reject_test_product
+            BEFORE INSERT ON products
+            WHEN NEW.sku = 'REJECT'
+            BEGIN
+                SELECT RAISE(ABORT, 'forced insert failure');
+            END
+            """
+        )
+
+    with pytest.raises(sqlite3.IntegrityError, match="forced insert failure"):
+        repository.create(product(sku="REJECT"))
+
+    assert repository.list_products() == []
+
+
+def test_failed_update_rolls_back_all_changed_fields(tmp_path) -> None:
+    database_path = tmp_path / "inventory.sqlite3"
+    repository = ProductRepository(database_path)
+    existing = repository.create(product(sku="UPDATE"))
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            CREATE TRIGGER reject_test_update
+            BEFORE UPDATE ON products
+            WHEN NEW.stock_quantity = 0
+            BEGIN
+                SELECT RAISE(ABORT, 'forced update failure');
+            END
+            """
+        )
+
+    with pytest.raises(sqlite3.IntegrityError, match="forced update failure"):
+        repository.update(
+            ProductUpdateInput(
+                product_id=existing.product_id,
+                name="Changed name",
+                stock_quantity=0,
+            )
+        )
+
+    assert repository.get(existing.product_id) == existing

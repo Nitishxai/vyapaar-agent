@@ -1,7 +1,14 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def _validate_price_precision(value: float) -> float:
+    if Decimal(str(value)).as_tuple().exponent < -2:
+        raise ValueError("unit_price must have at most two decimal places")
+    return value
 
 
 class InventoryInput(BaseModel):
@@ -36,6 +43,11 @@ class ProductCreateInput(InventoryInput):
     @classmethod
     def normalize_sku(cls, value: str) -> str:
         return value.strip().upper()
+
+    @field_validator("unit_price")
+    @classmethod
+    def validate_unit_price_precision(cls, value: float) -> float:
+        return _validate_price_precision(value)
 
 
 class ProductLookupInput(InventoryInput):
@@ -80,6 +92,11 @@ class ProductUpdateInput(ProductLookupInput):
     @classmethod
     def normalize_sku(cls, value: str | None) -> str | None:
         return value.strip().upper() if value is not None else None
+
+    @field_validator("unit_price")
+    @classmethod
+    def validate_unit_price_precision(cls, value: float | None) -> float | None:
+        return _validate_price_precision(value) if value is not None else None
 
     @model_validator(mode="after")
     def require_updates(self) -> Self:

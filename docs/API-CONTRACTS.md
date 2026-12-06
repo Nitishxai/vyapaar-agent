@@ -18,8 +18,9 @@ Inventory is exposed through MCP tools rather than HTTP routes.
 
 `low_stock_threshold` defaults to `0`. Names must not be blank, SKUs must be
 1–64 ASCII letters, digits, dots, underscores, or hyphens (starting with a
-letter or digit), prices must be finite and non-negative, and stock and
-threshold values must be non-negative integers.
+letter or digit), prices must be finite, non-negative, and have at most two
+decimal places. Values with additional precision are rejected rather than
+silently rounded. Stock and threshold values must be non-negative integers.
 
 ## Product updates
 

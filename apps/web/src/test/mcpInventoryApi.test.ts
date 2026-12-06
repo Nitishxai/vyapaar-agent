@@ -4,9 +4,15 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
+  type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js'
-import { describe, expect, it } from 'vitest'
-import { NitroStackInventoryApi } from '../lib/mcpInventoryApi'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  fetchWithTimeout,
+  InventoryApiError,
+  MCP_REQUEST_TIMEOUT_MS,
+  NitroStackInventoryApi,
+} from '../lib/mcpInventoryApi'
 
 const toolNames = [
   'create_product',
@@ -110,6 +116,14 @@ async function connectedApi() {
   return { api: new NitroStackInventoryApi(createClient), calls }
 }
 
+async function connectedClient(): Promise<Client> {
+  const { server } = createInMemoryMcpServer()
+  const client = new Client({ name: 'test-client', version: '0.1.0' })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await Promise.all([client.connect(clientTransport), server.connect(serverTransport)])
+  return client
+}
+
 describe('NitroStack MCP inventory adapter', () => {
   it('discovers all seven existing tools and maps each UI action to its MCP tool', async () => {
     const { api, calls } = await connectedApi()
@@ -157,8 +171,14 @@ describe('NitroStack MCP inventory adapter', () => {
       }],
     }))
 
+    let closeCalls = 0
     const createClient = async () => {
       const client = new Client({ name: 'test-client', version: '0.1.0' })
+      const close = client.close.bind(client)
+      client.close = async () => {
+        closeCalls += 1
+        await close()
+      }
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
       await Promise.all([client.connect(clientTransport), server.connect(serverTransport)])
       return client
@@ -166,5 +186,109 @@ describe('NitroStack MCP inventory adapter', () => {
 
     await expect(new NitroStackInventoryApi(createClient).listTools())
       .rejects.toThrow('missing required tools')
+    expect(closeCalls).toBe(1)
+  })
+
+  it('rejects malformed product-list data returned by an MCP tool', async () => {
+    const client = await connectedClient()
+    const malformedResult: CallToolResult = {
+      content: [{ type: 'text', text: '{"products":"invalid","count":0}' }],
+      structuredContent: { products: 'invalid', count: 0 },
+    }
+    vi.spyOn(client, 'callTool').mockResolvedValueOnce(malformedResult)
+
+    await expect(new NitroStackInventoryApi(async () => client).listProducts())
+      .rejects.toMatchObject({ kind: 'protocol' })
+  })
+
+  it('rejects a delete response that does not confirm the requested deletion', async () => {
+    const client = await connectedClient()
+    const unconfirmedResult: CallToolResult = {
+      content: [{ type: 'text', text: '{"deleted":false,"product_id":7}' }],
+      structuredContent: { deleted: false, product_id: 7 },
+    }
+    vi.spyOn(client, 'callTool').mockResolvedValueOnce(unconfirmedResult)
+
+    await expect(
+      new NitroStackInventoryApi(async () => client).deleteProduct(7, 'DELETE'),
+    ).rejects.toMatchObject({ kind: 'protocol' })
+  })
+
+  it('reconnects after an interrupted session and recovers when the server is available again', async () => {
+    const clients: Client[] = []
+    const createClient = async () => {
+      const client = await connectedClient()
+      clients.push(client)
+      return client
+    }
+    const api = new NitroStackInventoryApi(createClient)
+
+    await expect(api.listProducts()).resolves.toEqual({ products: [], count: 0 })
+    vi.spyOn(clients[0], 'callTool').mockRejectedValueOnce(
+      new TypeError('The MCP connection was interrupted.'),
+    )
+
+    await expect(api.listProducts()).resolves.toEqual({ products: [], count: 0 })
+    expect(clients).toHaveLength(2)
+  })
+
+  it('uses bounded backoff and reports retry exhaustion when MCP stays unavailable', async () => {
+    let attempts = 0
+    const api = new NitroStackInventoryApi(async () => {
+      attempts += 1
+      throw new TypeError('Failed to fetch')
+    })
+
+    await expect(api.listProducts()).rejects.toMatchObject({
+      kind: 'connection',
+    } satisfies Partial<InventoryApiError>)
+    expect(attempts).toBe(3)
+  })
+
+  it('does not automatically retry write calls after an uncertain connection failure', async () => {
+    let attempts = 0
+    const api = new NitroStackInventoryApi(async () => {
+      attempts += 1
+      throw new TypeError('Failed to fetch')
+    })
+
+    await expect(api.createProduct({
+      name: 'Tea',
+      sku: 'TEA-1',
+      unit_price: 10,
+      stock_quantity: 1,
+      low_stock_threshold: 0,
+    })).rejects.toMatchObject({ kind: 'connection' })
+    expect(attempts).toBe(1)
+  })
+
+  it('aborts timed-out HTTP requests and reports a timeout', async () => {
+    vi.useFakeTimers()
+    let requestSignal: AbortSignal | null | undefined
+    const slowFetch = async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => new Promise((_resolve, reject) => {
+      requestSignal = init?.signal
+      requestSignal?.addEventListener(
+        'abort',
+        () => reject(new DOMException('Aborted', 'AbortError')),
+        { once: true },
+      )
+    })
+
+    try {
+      const request = fetchWithTimeout(
+        'http://127.0.0.1:3000/mcp',
+        { method: 'POST' },
+        slowFetch,
+      )
+      const rejection = expect(request).rejects.toMatchObject({ name: 'TimeoutError' })
+      await vi.advanceTimersByTimeAsync(MCP_REQUEST_TIMEOUT_MS)
+      await rejection
+      expect(requestSignal?.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

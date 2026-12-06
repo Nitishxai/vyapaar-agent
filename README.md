@@ -11,7 +11,9 @@ different database file.
 
 Stock quantities and low-stock thresholds must be non-negative integers. A
 product is considered low stock when its quantity is less than or equal to its
-threshold. SKUs are unique, case-insensitive, and stored uppercase.
+threshold. Unit prices must be non-negative and have at most two decimal
+places; additional precision is rejected rather than silently rounded. SKUs
+are unique, case-insensitive, and stored uppercase.
 
 ## Run
 

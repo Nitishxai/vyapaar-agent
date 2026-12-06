@@ -1,3 +1,8 @@
+import logging
+import sqlite3
+from collections.abc import Callable
+from typing import TypeVar
+
 from nitrostack import ExecutionContext, injectable, tool
 from nitrostack.core.decorators import ToolAnnotations
 
@@ -12,6 +17,19 @@ from apps.mcp_server.inventory.inventory_schemas import (
     ProductOutput,
     ProductUpdateInput,
 )
+
+logger = logging.getLogger(__name__)
+Result = TypeVar("Result")
+
+
+def _run_database_operation(operation: Callable[[], Result]) -> Result:
+    try:
+        return operation()
+    except sqlite3.Error as error:
+        logger.exception("Inventory database operation failed")
+        raise RuntimeError(
+            "The inventory database operation failed. Check local database access and retry."
+        ) from error
 
 
 @injectable(deps=[ProductRepository])
@@ -35,7 +53,8 @@ class InventoryTools:
         self, input: ProductCreateInput, context: ExecutionContext
     ) -> dict:
         context.logger.info(f"Creating inventory product with SKU {input.sku}")
-        return self.products.create(input).model_dump(mode="json")
+        product = _run_database_operation(lambda: self.products.create(input))
+        return product.model_dump(mode="json")
 
     @tool(
         name="get_product",
@@ -50,7 +69,7 @@ class InventoryTools:
         ),
     )
     async def get_product(self, input: ProductLookupInput, context: ExecutionContext) -> dict:
-        product = self.products.get(input.product_id)
+        product = _run_database_operation(lambda: self.products.get(input.product_id))
         if product is None:
             raise ValueError(f"Product {input.product_id} not found")
         return product.model_dump(mode="json")
@@ -68,7 +87,7 @@ class InventoryTools:
         ),
     )
     async def list_products(self, input: ProductListInput, context: ExecutionContext) -> dict:
-        products = self.products.list_products()
+        products = _run_database_operation(self.products.list_products)
         return ProductListOutput(
             products=products, count=len(products)
         ).model_dump(mode="json")
@@ -88,7 +107,9 @@ class InventoryTools:
     async def get_low_stock_products(
         self, input: ProductListInput, context: ExecutionContext
     ) -> dict:
-        products = self.products.list_products(low_stock_only=True)
+        products = _run_database_operation(
+            lambda: self.products.list_products(low_stock_only=True)
+        )
         return ProductListOutput(
             products=products, count=len(products)
         ).model_dump(mode="json")
@@ -108,7 +129,7 @@ class InventoryTools:
     async def update_product(
         self, input: ProductUpdateInput, context: ExecutionContext
     ) -> dict:
-        product = self.products.update(input)
+        product = _run_database_operation(lambda: self.products.update(input))
         if product is None:
             raise ValueError(f"Product {input.product_id} not found")
         return product.model_dump(mode="json")
@@ -128,7 +149,7 @@ class InventoryTools:
     async def delete_product(
         self, input: DeleteProductInput, context: ExecutionContext
     ) -> dict:
-        if not self.products.delete(input.product_id):
+        if not _run_database_operation(lambda: self.products.delete(input.product_id)):
             raise ValueError(f"Product {input.product_id} not found")
         return DeleteProductOutput(
             deleted=True, product_id=input.product_id
