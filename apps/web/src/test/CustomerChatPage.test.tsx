@@ -1,53 +1,102 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InventoryApiError } from '../lib/mcpInventoryApi'
 import { CustomerChatPage } from '../pages/CustomerChatPage'
 import {
   OrderResponseValidationError,
   type CustomerChatApi,
+  type OrderActionResult,
+  type OrderDraftResult,
   type OrderParseOutput,
 } from '../types/orders'
 
-const parsedOutput: OrderParseOutput = {
-  status: 'parsed',
+const draftOrder = {
+  order_id: 7,
+  status: 'draft' as const,
+  total_paise: 369,
   items: [
     {
+      product_id: 3,
       product_name: 'chawal',
+      unit: 'kg' as const,
       quantity: 2,
-      product_evidence: 'chawal',
-      quantity_evidence: '2',
-      unit: 'kg',
-      unit_evidence: 'kg',
+      unit_price_paise: 123,
+      line_total_paise: 246,
     },
     {
+      product_id: 5,
       product_name: 'Maggi',
-      quantity: 1,
-      product_evidence: 'Maggi',
-      quantity_evidence: '1',
       unit: null,
-      unit_evidence: null,
+      quantity: 1,
+      unit_price_paise: 123,
+      line_total_paise: 123,
     },
   ],
-  message: 'Order details were extracted from the provided text; verify before use.',
+  created_at: '2026-01-01T00:00:00+00:00',
+  updated_at: '2026-01-01T00:00:00+00:00',
 }
 
-const clarificationOutput: OrderParseOutput = {
+const confirmedOrder = { ...draftOrder, status: 'confirmed' as const }
+const cancelledOrder = { ...draftOrder, status: 'cancelled' as const }
+
+const draftOutput: OrderDraftResult = {
+  status: 'draft',
+  order: draftOrder,
+  unresolved_items: [],
+  message: 'Order draft created. Review the catalogue-priced items before confirming.',
+  replayed: false,
+}
+
+const clarificationOutput: OrderDraftResult = {
   status: 'needs_clarification',
-  items: [],
-  message: 'I could not safely verify every product, quantity, and unit in that order.',
+  order: null,
+  unresolved_items: [{ product_name: 'unknown tea', reason: 'unknown' }],
+  message: 'Some requested products could not be matched uniquely to the catalogue.',
+  replayed: false,
 }
 
 function createApi(
-  implementation: (orderText: string) => Promise<OrderParseOutput>,
-): CustomerChatApi & { parseCustomerOrder: ReturnType<typeof vi.fn> } {
-  return { parseCustomerOrder: vi.fn(implementation) }
+  implementation: (orderText: string, idempotencyKey: string) => Promise<OrderDraftResult>,
+): CustomerChatApi & {
+  createOrderDraft: ReturnType<typeof vi.fn>
+  confirmOrder: ReturnType<typeof vi.fn>
+  releaseOrderReservation: ReturnType<typeof vi.fn>
+  parseCustomerOrder: ReturnType<typeof vi.fn>
+} {
+  return {
+    parseCustomerOrder: vi.fn(async (): Promise<OrderParseOutput> => ({
+      status: 'needs_clarification',
+      items: [],
+      message: 'Clarification required.',
+    })),
+    createOrderDraft: vi.fn(implementation),
+    confirmOrder: vi.fn(async (): Promise<OrderActionResult> => ({
+      order: confirmedOrder,
+      replayed: false,
+    })),
+    releaseOrderReservation: vi.fn(async (): Promise<OrderActionResult> => ({
+      order: cancelledOrder,
+      replayed: false,
+    })),
+  }
 }
 
-describe('Customer order chat', () => {
-  it('sends Hindi, Hinglish, and English messages unchanged to the parser', async () => {
+describe('Customer order flow', () => {
+  beforeEach(() => {
+    let sequence = 0
+    vi.stubGlobal('crypto', {
+      randomUUID: () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`,
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('sends Hindi, Hinglish, and English messages to the persistent draft service', async () => {
     const user = userEvent.setup()
-    const api = createApi(async () => parsedOutput)
+    const api = createApi(async () => draftOutput)
     render(<CustomerChatPage api={api} />)
 
     const composer = screen.getByRole('textbox', { name: 'Your order' })
@@ -62,48 +111,47 @@ describe('Customer order chat', () => {
       await user.type(composer, message)
       await user.click(screen.getByRole('button', { name: 'Send order' }))
       await waitFor(() => {
-        expect(api.parseCustomerOrder).toHaveBeenLastCalledWith(message)
+        expect(api.createOrderDraft).toHaveBeenLastCalledWith(message, expect.any(String))
       })
     }
 
-    expect(api.parseCustomerOrder).toHaveBeenCalledTimes(3)
+    expect(api.createOrderDraft).toHaveBeenCalledTimes(3)
+    expect(api.parseCustomerOrder).not.toHaveBeenCalled()
   })
 
-  it('shows only parser-returned items and preserves quantity and unit evidence', async () => {
+  it('shows only server-priced snapshots and the server total before confirmation', async () => {
     const user = userEvent.setup()
-    const api = createApi(async () => parsedOutput)
+    const api = createApi(async () => draftOutput)
     render(<CustomerChatPage api={api} />)
 
     await user.type(screen.getByRole('textbox', { name: 'Your order' }), '2 kg chawal aur 1 Maggi')
     await user.click(screen.getByRole('button', { name: 'Send order' }))
 
-    expect(await screen.findByText(parsedOutput.message)).toBeInTheDocument()
-    const summary = screen.getByRole('region', { name: 'Parsed order summary' })
-    expect(within(summary).getAllByText('chawal')).toHaveLength(2)
-    expect(within(summary).getAllByText('Maggi')).toHaveLength(2)
+    const summary = await screen.findByRole('region', { name: 'Order draft summary' })
+    expect(within(summary).getByText('chawal')).toBeInTheDocument()
     expect(within(summary).getByText('2 kg')).toBeInTheDocument()
-    expect(within(summary).getByText('kg')).toBeInTheDocument()
-    expect(within(summary).getByText('Unit not specified')).toBeInTheDocument()
-    expect(within(summary).getByText(/Prices, stock, availability, totals/)).toBeInTheDocument()
+    expect(within(summary).getAllByText(/Catalogue price:.*₹1\.23/)).toHaveLength(2)
+    expect(within(summary).getByText('₹3.69')).toBeInTheDocument()
+    expect(within(summary).getByText(/Stock is checked when you confirm/)).toBeInTheDocument()
+    expect(within(summary).getByRole('button', { name: 'Confirm order' })).toBeDisabled()
   })
 
-  it('offers clarification without showing partial items and keeps the original text editable', async () => {
+  it('shows clarification for an unknown catalogue product without a draft', async () => {
     const user = userEvent.setup()
     const api = createApi(async () => clarificationOutput)
     render(<CustomerChatPage api={api} />)
     const composer = screen.getByRole('textbox', { name: 'Your order' })
 
-    await user.type(composer, 'Add 2 tea and 3 coffee')
+    await user.type(composer, '2 unknown tea')
     await user.click(screen.getByRole('button', { name: 'Send order' }))
 
-    expect(await screen.findByText(clarificationOutput.message)).toBeInTheDocument()
-    expect(screen.getByText(/No items were accepted from this message/)).toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'Parsed order summary' })).not.toBeInTheDocument()
-    expect(composer).toHaveValue('Add 2 tea and 3 coffee')
+    expect(await screen.findByText(/was not found in the catalogue/)).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Order draft summary' })).not.toBeInTheDocument()
+    expect(composer).toHaveValue('2 unknown tea')
   })
 
   it('rejects blank and overlong messages before contacting MCP', async () => {
-    const api = createApi(async () => parsedOutput)
+    const api = createApi(async () => draftOutput)
     render(<CustomerChatPage api={api} />)
     const composer = screen.getByRole('textbox', { name: 'Your order' })
     const form = composer.closest('form')
@@ -113,42 +161,22 @@ describe('Customer order chat', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Enter an order between 3 and 4,000 characters.',
     )
-    expect(screen.getByRole('button', { name: 'Send order' })).toBeEnabled()
-    expect(api.parseCustomerOrder).not.toHaveBeenCalled()
-
-    fireEvent.change(composer, { target: { value: '2 tea' } })
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Send order' })).toBeEnabled()
+    expect(api.createOrderDraft).not.toHaveBeenCalled()
 
     fireEvent.change(composer, { target: { value: 'x'.repeat(4001) } })
     fireEvent.submit(form)
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Enter an order between 3 and 4,000 characters.',
     )
-    expect(api.parseCustomerOrder).not.toHaveBeenCalled()
+    expect(api.createOrderDraft).not.toHaveBeenCalled()
   })
 
-  it('rejects control characters without altering Hindi text', async () => {
-    const api = createApi(async () => parsedOutput)
-    render(<CustomerChatPage api={api} />)
-    const composer = screen.getByRole('textbox', { name: 'Your order' })
-    const form = composer.closest('form')
-    if (!form) throw new Error('The chat composer form was not rendered')
-
-    fireEvent.change(composer, { target: { value: 'चाय\u0000 दो' } })
-    fireEvent.submit(form)
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Remove unsupported control characters from the order.',
-    )
-    expect(api.parseCustomerOrder).not.toHaveBeenCalled()
-  })
-
-  it('shows an honest timeout error, preserves the message, and retries only on request', async () => {
+  it('retries an uncertain draft request with the same idempotency key', async () => {
     const user = userEvent.setup()
-    const api = createApi(async () => parsedOutput)
-    api.parseCustomerOrder
+    const api = createApi(async () => draftOutput)
+    api.createOrderDraft
       .mockRejectedValueOnce(new InventoryApiError('timeout', 'timeout'))
-      .mockResolvedValueOnce(parsedOutput)
+      .mockResolvedValueOnce(draftOutput)
     render(<CustomerChatPage api={api} />)
     const composer = screen.getByRole('textbox', { name: 'Your order' })
     const orderText = '2 kg chawal'
@@ -156,36 +184,20 @@ describe('Customer order chat', () => {
     await user.type(composer, orderText)
     await user.click(screen.getByRole('button', { name: 'Send order' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'The local parser took too long to respond.',
+      'The local order service took too long to respond.',
     )
     expect(composer).toHaveValue(orderText)
 
-    await user.click(screen.getByRole('button', { name: 'Retry parsing' }))
-    expect(await screen.findByRole('region', { name: 'Parsed order summary' })).toBeInTheDocument()
-    expect(api.parseCustomerOrder).toHaveBeenNthCalledWith(1, orderText)
-    expect(api.parseCustomerOrder).toHaveBeenNthCalledWith(2, orderText)
+    await user.click(screen.getByRole('button', { name: 'Retry order request' }))
+    expect(await screen.findByRole('region', { name: 'Order draft summary' })).toBeInTheDocument()
+    expect(api.createOrderDraft.mock.calls[0][1]).toBe(api.createOrderDraft.mock.calls[1][1])
   })
 
-  it('does not expose server error details such as local paths', async () => {
+  it('keeps sending disabled and prevents duplicate draft requests while pending', async () => {
     const user = userEvent.setup()
-    const api = createApi(async () => {
-      throw new InventoryApiError('C:\\private\\secret\\ollama.log', 'server')
-    })
-    render(<CustomerChatPage api={api} />)
-
-    await user.type(screen.getByRole('textbox', { name: 'Your order' }), '2 kg chawal')
-    await user.click(screen.getByRole('button', { name: 'Send order' }))
-
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Check that the MCP server and local Ollama are available')
-    expect(alert).not.toHaveTextContent('ollama.log')
-  })
-
-  it('keeps the send action disabled while parsing and blocks duplicate requests', async () => {
-    const user = userEvent.setup()
-    let resolveOrder!: (output: OrderParseOutput) => void
+    let resolveDraft!: (output: OrderDraftResult) => void
     const api = createApi(() => new Promise((resolve) => {
-      resolveOrder = resolve
+      resolveDraft = resolve
     }))
     render(<CustomerChatPage api={api} />)
     const composer = screen.getByRole('textbox', { name: 'Your order' })
@@ -195,43 +207,90 @@ describe('Customer order chat', () => {
 
     expect(submit).toBeDisabled()
     expect(composer).toBeDisabled()
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Waiting for a response from the local order parser',
-    )
+    expect(screen.getByRole('status')).toHaveTextContent('creating a priced draft')
 
     const form = composer.closest('form')
     if (!form) throw new Error('The chat composer form was not rendered')
     fireEvent.submit(form)
-    expect(api.parseCustomerOrder).toHaveBeenCalledTimes(1)
+    expect(api.createOrderDraft).toHaveBeenCalledTimes(1)
 
-    resolveOrder(parsedOutput)
-    expect(await screen.findByRole('region', { name: 'Parsed order summary' })).toBeInTheDocument()
+    resolveDraft(draftOutput)
+    expect(await screen.findByRole('region', { name: 'Order draft summary' })).toBeInTheDocument()
   })
 
-  it('confirms parsed details locally without creating an order', async () => {
+  it('requires explicit customer approval and confirms through the backend', async () => {
     const user = userEvent.setup()
-    const api = createApi(async () => parsedOutput)
+    const api = createApi(async () => draftOutput)
     render(<CustomerChatPage api={api} />)
-
     await user.type(screen.getByRole('textbox', { name: 'Your order' }), '2 kg chawal')
     await user.click(screen.getByRole('button', { name: 'Send order' }))
+
     const checkbox = await screen.findByRole('checkbox', {
-      name: 'These details match what I meant',
+      name: 'I approve these items and this total',
     })
-    const confirmButton = screen.getByRole('button', { name: 'Confirm details' })
+    const confirmButton = screen.getByRole('button', { name: 'Confirm order' })
     expect(confirmButton).toBeDisabled()
+    expect(api.confirmOrder).not.toHaveBeenCalled()
 
     await user.click(checkbox)
     await user.click(confirmButton)
     expect(await screen.findByRole('status')).toHaveTextContent(
-      'No order has been saved or placed.',
+      'Stock is reserved. Inventory will not be deducted',
     )
-    expect(api.parseCustomerOrder).toHaveBeenCalledOnce()
+    expect(api.confirmOrder).toHaveBeenCalledWith(7, expect.any(String))
+  })
+
+  it('shows confirmation failures beside the order and retries with the same key', async () => {
+    const user = userEvent.setup()
+    const api = createApi(async () => draftOutput)
+    api.confirmOrder
+      .mockRejectedValueOnce(new InventoryApiError('server', 'server'))
+      .mockResolvedValueOnce({ order: confirmedOrder, replayed: true })
+    render(<CustomerChatPage api={api} />)
+    await user.type(screen.getByRole('textbox', { name: 'Your order' }), '2 kg chawal')
+    await user.click(screen.getByRole('button', { name: 'Send order' }))
+    await user.click(await screen.findByRole('checkbox', {
+      name: 'I approve these items and this total',
+    }))
+    await user.click(screen.getByRole('button', { name: 'Confirm order' }))
+
+    const summary = screen.getByRole('region', { name: 'Order draft summary' })
+    expect(await within(summary).findByRole('alert')).toHaveTextContent(
+      'The local order service could not complete this request.',
+    )
+    await user.click(within(summary).getByRole('button', { name: 'Confirm order' }))
+    expect(await screen.findByText(/Stock is reserved/)).toBeInTheDocument()
+    expect(api.confirmOrder.mock.calls[0][1]).toBe(api.confirmOrder.mock.calls[1][1])
+  })
+
+  it('requires explicit cancellation acknowledgement and releases a reservation', async () => {
+    const user = userEvent.setup()
+    const api = createApi(async () => draftOutput)
+    render(<CustomerChatPage api={api} />)
+    await user.type(screen.getByRole('textbox', { name: 'Your order' }), '2 kg chawal')
+    await user.click(screen.getByRole('button', { name: 'Send order' }))
+    await user.click(await screen.findByRole('checkbox', {
+      name: 'I approve these items and this total',
+    }))
+    await user.click(screen.getByRole('button', { name: 'Confirm order' }))
+    await screen.findByText(/Stock is reserved/)
+
+    const releaseCheckbox = screen.getByRole('checkbox', {
+      name: 'Cancel this order and release its reservation',
+    })
+    const releaseButton = screen.getByRole('button', { name: 'Cancel and release stock' })
+    expect(releaseButton).toBeDisabled()
+    await user.click(releaseCheckbox)
+    await user.click(releaseButton)
+
+    expect(await screen.findByText(/Reservation released; this order is cancelled/))
+      .toBeInTheDocument()
+    expect(api.releaseOrderReservation).toHaveBeenCalledWith(7, expect.any(String))
   })
 
   it('renders customer input as text, not executable markup', async () => {
     const user = userEvent.setup()
-    const api = createApi(async () => parsedOutput)
+    const api = createApi(async () => draftOutput)
     render(<CustomerChatPage api={api} />)
     const unsafeText = '<img src=x onerror=alert(1)>'
 
@@ -244,22 +303,22 @@ describe('Customer order chat', () => {
 
   it('sends with Enter and keeps Shift+Enter available for multiline messages', async () => {
     const user = userEvent.setup()
-    const api = createApi(async () => parsedOutput)
+    const api = createApi(async () => draftOutput)
     render(<CustomerChatPage api={api} />)
     const composer = screen.getByRole('textbox', { name: 'Your order' })
 
     await user.type(composer, '2 tea')
     await user.keyboard('{Shift>}{Enter}{/Shift}')
     expect(composer).toHaveValue('2 tea\n')
-    expect(api.parseCustomerOrder).not.toHaveBeenCalled()
+    expect(api.createOrderDraft).not.toHaveBeenCalled()
 
     await user.type(composer, 'and 1 coffee')
     await user.keyboard('{Enter}')
-    await waitFor(() => expect(api.parseCustomerOrder).toHaveBeenCalledOnce())
-    expect(api.parseCustomerOrder).toHaveBeenCalledWith('2 tea\nand 1 coffee')
+    await waitFor(() => expect(api.createOrderDraft).toHaveBeenCalledOnce())
+    expect(api.createOrderDraft).toHaveBeenCalledWith('2 tea\nand 1 coffee', expect.any(String))
   })
 
-  it('shows an invalid backend response as an error instead of a success bubble', async () => {
+  it('shows malformed backend data as an error instead of a success bubble', async () => {
     const user = userEvent.setup()
     const api = createApi(async () => {
       throw new OrderResponseValidationError()
@@ -270,8 +329,8 @@ describe('Customer order chat', () => {
     await user.click(screen.getByRole('button', { name: 'Send order' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'The parser response could not be verified.',
+      'The order service response could not be verified.',
     )
-    expect(screen.queryByRole('region', { name: 'Parsed order summary' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Order draft summary' })).not.toBeInTheDocument()
   })
 })

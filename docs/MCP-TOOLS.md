@@ -1,6 +1,6 @@
 # MCP tools
 
-The server is built with NitroStack 0.5.0. All inventory tools accept
+The server is built with NitroStack 0.5.0. Tools accept
 top-level JSON fields and return JSON matching their documented Pydantic output
 schema.
 
@@ -14,6 +14,11 @@ schema.
 | `delete_product` | `product_id`, `confirmation: "DELETE"` | `{deleted, product_id}` | Destructive write |
 | `get_server_info` | Empty object | Server/runtime information | Read-only |
 | `parse_customer_order` | `order_text` | Explicitly evidenced item names, quantities and supported units, or clarification | Read-only |
+| `create_order_draft` | `order_text`, UUID `idempotency_key` | Persisted catalogue-priced draft or clarification | Idempotent write |
+| `get_order` | `order_id` | Persisted order and immutable line snapshots | Read-only |
+| `confirm_order` | `order_id`, `confirmation: "CONFIRM"`, UUID `idempotency_key` | Confirmed order with stock reservation | Idempotent write |
+| `release_order_reservation` | `order_id`, `confirmation: "RELEASE"`, UUID `idempotency_key` | Cancelled order with reservation released | Destructive idempotent write |
+| `simulate_order_payment_success` | `order_id`, UUID `idempotency_key` | Paid order; stock deducted atomically | Destructive idempotent write |
 
 Product fields are `product_id`, `name`, `sku`, `unit_price`,
 `stock_quantity`, `low_stock_threshold`, `is_low_stock`, `created_at`, and
@@ -40,3 +45,18 @@ ambiguous units return `needs_clarification`; units and quantities are never
 converted. Malformed or ambiguous model output returns
 `needs_clarification` with no partial items. The tool returns an error when
 local Ollama cannot be reached.
+
+`create_order_draft` invokes that parser on the server, matches product names
+exactly against SQLite, and snapshots catalogue prices as integer paise. It
+does not accept a client price. Unknown or ambiguous catalogue names return
+clarification without persisting an order. Creation, confirmation, release,
+and payment simulation use UUID idempotency keys.
+
+The order states are `draft`, `confirmed`, `paid`, and `cancelled`. Confirming
+requires explicit customer approval, checks stock and creates reservations in
+one `BEGIN IMMEDIATE` transaction, but does not reduce inventory. A reservation
+can be released only before payment success. The local
+`simulate_order_payment_success` tool represents no external payment service;
+it atomically consumes the reservation, deducts inventory, and marks the order
+paid. The web chat uses the returned order snapshots and requires a customer
+checkbox and confirmation action.

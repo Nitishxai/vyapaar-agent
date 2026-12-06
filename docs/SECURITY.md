@@ -20,4 +20,10 @@ Inventory SQL values are parameterized, and SQLite writes use transactions.
 Database exceptions are logged locally and returned to MCP clients as a
 generic database-access error without exposing the configured filesystem path.
 Order parsing contacts only the configured local Ollama endpoint and does not
-write inventory data.
+write inventory data. Order creation, confirmation, release, and local payment
+simulation use deterministic Python/SQLite operations; model output never
+supplies prices, stock decisions, payment status, or database mutations.
+Catalogue prices are snapshotted as integer paise. Confirmation and settlement
+use serialized SQLite transactions and UUID idempotency keys; stock is reserved
+before simulated payment success and deducted only by the explicit local
+simulation tool. No payment gateway or external service is contacted.

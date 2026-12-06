@@ -61,3 +61,44 @@ in the input, or a stated unit is unsupported or ambiguous, the response has
 is handled the same way; an unavailable Ollama service is reported as an MCP
 tool error. Parsed values are suggestions to verify, not inventory records or
 committed orders.
+
+## Order drafts and stock reservations
+
+`create_order_draft` accepts `order_text` and a UUID `idempotency_key`. The
+backend invokes the existing local parser, matches each product name exactly
+(case-insensitive, normalized whitespace) against the catalogue, and reads all
+prices from SQLite. Client-supplied prices are not accepted. Unknown or
+non-unique product names return `needs_clarification` without saving an order.
+The same creation key and request returns the same saved draft; reusing the key
+with different text is rejected.
+
+Each persisted line stores the product ID and name snapshot, the explicitly
+parsed unit (or `null`), quantity, unit price in integer paise, and line total
+in integer paise. The order total is also integer paise. Price conversion is
+validated; quantities and paise amounts are limited to JavaScript's safe
+integer range so every persisted value can be represented exactly by browser
+clients. Values outside that range are rejected. Editing the catalogue later
+does not change an existing order snapshot.
+
+`confirm_order` requires `confirmation: "CONFIRM"` and a UUID idempotency key.
+Within a SQLite `BEGIN IMMEDIATE` transaction it checks all product quantities
+against stock remaining after active reservations, then creates all
+reservations and changes the order from `draft` to `confirmed`. Any unavailable
+product aborts the whole operation. Repeating the same confirmation key
+returns the existing result; a different key cannot reserve the same order
+again. Confirmation does not decrement `products.stock_quantity`.
+
+`release_order_reservation` requires `confirmation: "RELEASE"` and a UUID key.
+It can cancel a confirmed, unpaid order and remove its reservations atomically.
+The same key is safe to repeat. `simulate_order_payment_success` is a
+local-only test operation, not a payment gateway: it requires a confirmed order
+with intact reservations, atomically decrements stock and marks the order paid.
+Both settlement and release are idempotent and mutually exclusive.
+
+Order data is stored in additive `orders`, `order_items`, and
+`stock_reservations` tables in the same SQLite database. Existing product rows
+are not rewritten. Product stock cannot be reduced below active reservations,
+and products with active reservations cannot be deleted. Order quantities and
+units are never converted; since the existing catalogue stores stock as integer
+counts without a unit field, shops must maintain stock in the same unit used
+for their product prices and customer requests.

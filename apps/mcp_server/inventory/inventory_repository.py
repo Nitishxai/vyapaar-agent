@@ -2,7 +2,7 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Generator
 
 from nitrostack import injectable
 
@@ -14,6 +14,10 @@ from apps.mcp_server.inventory.inventory_schemas import (
 
 
 class DuplicateSKUError(ValueError):
+    pass
+
+
+class ProductHasActiveReservationsError(ValueError):
     pass
 
 
@@ -44,14 +48,38 @@ class ProductRepository:
             )
 
     @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
+    def _connection(self) -> Generator[sqlite3.Connection, None, None]:
         connection = sqlite3.connect(self.database_path, timeout=5)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 5000")
         try:
             with connection:
                 yield connection
         finally:
             connection.close()
+
+    @staticmethod
+    def _active_reserved_quantity(
+        connection: sqlite3.Connection, product_id: int
+    ) -> int:
+        reservation_table = connection.execute(
+            """
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND name = 'stock_reservations'
+            """
+        ).fetchone()
+        if reservation_table is None:
+            return 0
+        row = connection.execute(
+            """
+            SELECT COALESCE(SUM(quantity), 0)
+            FROM stock_reservations
+            WHERE product_id = ?
+            """,
+            (product_id,),
+        ).fetchone()
+        return int(row[0])
 
     @staticmethod
     def _product(row: sqlite3.Row) -> ProductOutput:
@@ -130,6 +158,16 @@ class ProductRepository:
         values = [*fields.values(), self._now(), product.product_id]
         try:
             with self._connection() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                if "stock_quantity" in fields:
+                    reserved = self._active_reserved_quantity(
+                        connection, product.product_id
+                    )
+                    if fields["stock_quantity"] < reserved:
+                        raise ProductHasActiveReservationsError(
+                            "Stock cannot be reduced below the quantity reserved "
+                            "for confirmed orders."
+                        )
                 cursor = connection.execute(
                     f"UPDATE products SET {assignments}, updated_at = ? WHERE product_id = ?",
                     values,
@@ -153,6 +191,12 @@ class ProductRepository:
 
     def delete(self, product_id: int) -> bool:
         with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            reserved = self._active_reserved_quantity(connection, product_id)
+            if reserved:
+                raise ProductHasActiveReservationsError(
+                    "A product with an active order reservation cannot be deleted."
+                )
             cursor = connection.execute(
                 "DELETE FROM products WHERE product_id = ?", (product_id,)
             )

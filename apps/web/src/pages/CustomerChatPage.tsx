@@ -13,12 +13,15 @@ import {
 } from '../lib/mcpInventoryApi'
 import type {
   CustomerChatApi,
-  OrderParseOutput,
+  OrderActionResult,
+  OrderDraftResult,
+  PersistedOrder,
 } from '../types/orders'
 import {
   OrderInputValidationError,
   OrderResponseValidationError,
-  validateOrderParseOutput,
+  validateOrderActionResult,
+  validateOrderDraftResult,
   validateOrderText,
 } from '../types/orders'
 import './CustomerChatPage.css'
@@ -29,7 +32,7 @@ interface CustomerChatPageProps {
 
 type ConversationEntry =
   | { id: string; sender: 'customer'; text: string }
-  | { id: string; sender: 'assistant'; output: OrderParseOutput }
+  | { id: string; sender: 'assistant'; output: OrderDraftResult }
 
 interface ChatError {
   message: string
@@ -39,11 +42,11 @@ interface ChatError {
 function messageForError(error: unknown): string {
   if (error instanceof OrderInputValidationError) return error.message
   if (error instanceof OrderResponseValidationError) {
-    return 'The parser response could not be verified. Your message is still here; retry or edit it.'
+    return 'The order service response could not be verified. Your message is still here; retry or edit it.'
   }
   if (error instanceof InventoryApiError) {
     if (error.kind === 'timeout') {
-      return 'The local parser took too long to respond. Your message is still here; retry when ready.'
+      return 'The local order service took too long to respond. Your message is still here; retry when ready.'
     }
     if (error.kind === 'connection') {
       return 'Could not reach the local order service. Your message is still here; retry when it is available.'
@@ -51,25 +54,43 @@ function messageForError(error: unknown): string {
     if (error.kind === 'protocol') {
       return 'The order service returned a response we could not verify. Your message is still here; retry.'
     }
-    return 'The local parser could not complete this request. Check that the MCP server and local Ollama are available, then retry.'
+    return 'The local order service could not complete this request. Check that the MCP server and local Ollama are available, then retry.'
   }
 
-  return 'Could not complete local parsing. Your message is still here; retry or edit it.'
+  return 'Could not complete the local order request. Your message is still here; retry or edit it.'
+}
+
+function makeIdempotencyKey(): string {
+  if (!globalThis.crypto?.randomUUID) {
+    throw new Error('Secure request IDs are unavailable in this browser.')
+  }
+  return globalThis.crypto.randomUUID()
+}
+
+function formatRupees(paise: number): string {
+  const rupees = Math.floor(paise / 100).toLocaleString('en-IN')
+  const cents = String(paise % 100).padStart(2, '0')
+  return `₹${rupees}.${cents}`
 }
 
 export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProps) {
   const [draft, setDraft] = useState('')
   const [entries, setEntries] = useState<ConversationEntry[]>([])
-  const [pending, setPending] = useState(false)
+  const [pendingAction, setPendingAction] = useState<'draft' | 'confirm' | 'release' | null>(null)
   const [submitError, setSubmitError] = useState<ChatError | null>(null)
+  const [actionErrors, setActionErrors] = useState<Record<number, string>>({})
   const [confirmationChecked, setConfirmationChecked] = useState(false)
-  const [confirmedEntryId, setConfirmedEntryId] = useState<string | null>(null)
+  const [releaseChecked, setReleaseChecked] = useState(false)
   const requestInFlight = useRef(false)
+  const draftRequest = useRef<{ orderText: string; key: string } | null>(null)
+  const confirmationKeys = useRef(new Map<number, string>())
+  const releaseKeys = useRef(new Map<number, string>())
   const messageSequence = useRef(0)
   const composerId = useId()
   const hintId = useId()
   const errorId = useId()
   const formRef = useRef<HTMLFormElement>(null)
+  const pending = pendingAction !== null
 
   useEffect(() => {
     const previousTitle = document.title
@@ -91,13 +112,19 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
     }
 
     requestInFlight.current = true
-    setPending(true)
+    setPendingAction('draft')
     setSubmitError(null)
     setConfirmationChecked(false)
-    setConfirmedEntryId(null)
+    setReleaseChecked(false)
 
     try {
-      const output = validateOrderParseOutput(await api.parseCustomerOrder(orderText))
+      const request = draftRequest.current?.orderText === orderText
+        ? draftRequest.current
+        : { orderText, key: makeIdempotencyKey() }
+      draftRequest.current = request
+      const output = validateOrderDraftResult(
+        await api.createOrderDraft(orderText, request.key),
+      )
       messageSequence.current += 1
       const customerId = `customer-${messageSequence.current}`
       messageSequence.current += 1
@@ -108,11 +135,80 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
         { id: assistantId, sender: 'assistant', output },
       ])
       setDraft(output.status === 'needs_clarification' ? orderText : '')
+      draftRequest.current = null
     } catch (error) {
       setSubmitError({ message: messageForError(error), retryable: true })
     } finally {
       requestInFlight.current = false
-      setPending(false)
+      setPendingAction(null)
+    }
+  }
+
+  function updateOrder(entryId: string, order: PersistedOrder) {
+    setEntries((current) => current.map((entry) => (
+      entry.id === entryId && entry.sender === 'assistant'
+        ? { ...entry, output: { ...entry.output, order } }
+        : entry
+    )))
+  }
+
+  async function confirmOrder(entryId: string, order: PersistedOrder) {
+    if (requestInFlight.current) return
+    requestInFlight.current = true
+    setPendingAction('confirm')
+    setActionErrors((current) => ({ ...current, [order.order_id]: '' }))
+
+    try {
+      const key = confirmationKeys.current.get(order.order_id) ?? makeIdempotencyKey()
+      confirmationKeys.current.set(order.order_id, key)
+      const result: OrderActionResult = validateOrderActionResult(
+        await api.confirmOrder(order.order_id, key),
+      )
+      if (result.order.order_id !== order.order_id || result.order.status !== 'confirmed') {
+        throw new OrderResponseValidationError()
+      }
+      updateOrder(entryId, result.order)
+      confirmationKeys.current.delete(order.order_id)
+      setConfirmationChecked(false)
+      setSubmitError(null)
+    } catch (error) {
+      setActionErrors((current) => ({
+        ...current,
+        [order.order_id]: messageForError(error),
+      }))
+    } finally {
+      requestInFlight.current = false
+      setPendingAction(null)
+    }
+  }
+
+  async function releaseReservation(entryId: string, order: PersistedOrder) {
+    if (requestInFlight.current) return
+    requestInFlight.current = true
+    setPendingAction('release')
+    setActionErrors((current) => ({ ...current, [order.order_id]: '' }))
+
+    try {
+      const key = releaseKeys.current.get(order.order_id) ?? makeIdempotencyKey()
+      releaseKeys.current.set(order.order_id, key)
+      const result: OrderActionResult = validateOrderActionResult(
+        await api.releaseOrderReservation(order.order_id, key),
+      )
+      if (result.order.order_id !== order.order_id || result.order.status !== 'cancelled') {
+        throw new OrderResponseValidationError()
+      }
+      updateOrder(entryId, result.order)
+      releaseKeys.current.delete(order.order_id)
+      setReleaseChecked(false)
+      setSubmitError(null)
+    } catch (error) {
+      setActionErrors((current) => ({
+        ...current,
+        [order.order_id]: messageForError(error),
+      }))
+    } finally {
+      requestInFlight.current = false
+      setPendingAction(null)
     }
   }
 
@@ -147,9 +243,8 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
         <section className="chat-intro" aria-labelledby="chat-title">
           <h1 id="chat-title">Order from this shop</h1>
           <p>
-            Write what you need in Hindi, Hinglish, or English. The local parser
-            will only return product and quantity details it can verify from
-            your message.
+            Write what you need in Hindi, Hinglish, or English. Review the
+            catalogue match and total before you explicitly confirm an order.
           </p>
         </section>
 
@@ -157,7 +252,7 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
           <div className="chat-panel-heading">
             <div>
               <h2>Order chat</h2>
-              <p>Your message is sent to the local order parser when you submit.</p>
+              <p>Your request is matched and priced by the local order service.</p>
             </div>
             <span className="chat-local-badge">Local processing</span>
           </div>
@@ -184,17 +279,18 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
                 )
               }
 
+              const order = entry.output.order
               return (
                 <div className="chat-message chat-message--assistant" key={entry.id}>
                   <div className="assistant-mark" aria-hidden="true">v.</div>
                   <div className="assistant-content">
                     <p className="assistant-response">{entry.output.message}</p>
 
-                    {entry.output.status === 'parsed' ? (
-                      <section className="order-summary" aria-label="Parsed order summary">
-                        <h3>Items identified</h3>
+                    {entry.output.status === 'draft' && order ? (
+                      <section className="order-summary" aria-label="Order draft summary">
+                        <h3>Order draft #{order.order_id}</h3>
                         <ol>
-                          {entry.output.items.map((item, index) => (
+                          {order.items.map((item, index) => (
                             <li className="order-summary-item" key={`${entry.id}-${index}`}>
                               <div className="summary-item-heading">
                                 <span className="summary-product">{item.product_name}</span>
@@ -204,70 +300,121 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
                                 </span>
                               </div>
                               <p>
-                                Product wording: <bdi>{item.product_evidence}</bdi>
+                                Catalogue price: {formatRupees(item.unit_price_paise)}
                               </p>
                               <p>
-                                Quantity wording: <bdi>{item.quantity_evidence}</bdi>
+                                Line total: {formatRupees(item.line_total_paise)}
                               </p>
-                              {item.unit !== null && item.unit_evidence !== null ? (
-                                <p>
-                                  Unit wording: <bdi>{item.unit_evidence}</bdi>
-                                </p>
-                              ) : (
-                                <p className="unit-not-stated">Unit not specified</p>
-                              )}
                             </li>
                           ))}
                         </ol>
-                        <p className="catalogue-disclaimer">
-                          This is a parsing draft only. Prices, stock, availability,
-                          totals, and order status have not been checked.
+                        <p className="order-total">
+                          <span>Order total</span>
+                          <strong>{formatRupees(order.total_paise)}</strong>
                         </p>
-                      </section>
-                    ) : (
-                      <p className="clarification-note">
-                        No items were accepted from this message. Edit the text
-                        below and send it again.
-                      </p>
-                    )}
+                        <p className="catalogue-disclaimer">
+                          Prices are snapshots from the catalogue. Stock is checked
+                          when you confirm; confirmation reserves stock but does not
+                          deduct it before local payment simulation succeeds.
+                        </p>
 
-                    {entry.output.status === 'parsed'
-                      && entry.id === latestAssistantId && (
-                        <fieldset className="confirmation-panel">
-                          <legend>Confirm the parsed details</legend>
-                          <p>
-                            Confirming here only acknowledges this draft. It does
-                            not save or place an order.
-                          </p>
-                          {confirmedEntryId === entry.id ? (
+                        {order.status === 'draft'
+                          && entry.id === latestAssistantId && (
+                            <fieldset className="confirmation-panel">
+                              <legend>Customer confirmation</legend>
+                              <p>
+                                Review every item and the total. Nothing is reserved
+                                until you confirm.
+                              </p>
+                              <div className="confirmation-actions">
+                                <label>
+                                  <input
+                                    checked={confirmationChecked}
+                                    onChange={(event) => setConfirmationChecked(event.target.checked)}
+                                    disabled={pending}
+                                    type="checkbox"
+                                  />
+                                  I approve these items and this total
+                                </label>
+                                <button
+                                  className="chat-confirm-button"
+                                  disabled={!confirmationChecked || pending}
+                                  onClick={() => confirmOrder(entry.id, order)}
+                                  type="button"
+                                >
+                                  {pendingAction === 'confirm' ? 'Confirming...' : 'Confirm order'}
+                                </button>
+                              </div>
+                            </fieldset>
+                          )}
+
+                        {order.status === 'confirmed' && (
+                          <fieldset className="confirmation-panel">
+                            <legend>Order confirmed</legend>
                             <p className="confirmation-status" role="status">
                               <Check size={17} aria-hidden="true" />
-                              Details confirmed for this chat session. No order has
-                              been saved or placed.
+                              Stock is reserved. Inventory will not be deducted until
+                              local payment simulation succeeds.
                             </p>
-                          ) : (
                             <div className="confirmation-actions">
                               <label>
                                 <input
-                                  checked={confirmationChecked}
-                                  onChange={(event) => setConfirmationChecked(event.target.checked)}
+                                  checked={releaseChecked}
+                                  onChange={(event) => setReleaseChecked(event.target.checked)}
                                   disabled={pending}
                                   type="checkbox"
                                 />
-                                These details match what I meant
+                                Cancel this order and release its reservation
                               </label>
                               <button
-                                className="chat-confirm-button"
-                                disabled={!confirmationChecked || pending}
-                                onClick={() => setConfirmedEntryId(entry.id)}
+                                className="chat-secondary-button"
+                                disabled={!releaseChecked || pending}
+                                onClick={() => releaseReservation(entry.id, order)}
                                 type="button"
                               >
-                                Confirm details
+                                {pendingAction === 'release' ? 'Releasing...' : 'Cancel and release stock'}
                               </button>
                             </div>
-                          )}
-                        </fieldset>
-                      )}
+                          </fieldset>
+                        )}
+
+                        {order.status === 'paid' && (
+                          <p className="confirmation-status" role="status">
+                            <Check size={17} aria-hidden="true" />
+                            Local payment simulation succeeded and stock was deducted.
+                          </p>
+                        )}
+                        {order.status === 'cancelled' && (
+                          <p className="confirmation-status" role="status">
+                            Reservation released; this order is cancelled.
+                          </p>
+                        )}
+                        {actionErrors[order.order_id] && (
+                          <p className="chat-error" role="alert">
+                            <CircleAlert size={18} aria-hidden="true" />
+                            {actionErrors[order.order_id]}
+                          </p>
+                        )}
+                      </section>
+                    ) : (
+                      <div className="clarification-note">
+                        <p>
+                          No order was saved. Edit the text below and send it again.
+                        </p>
+                        {entry.output.unresolved_items.length > 0 && (
+                          <ul>
+                            {entry.output.unresolved_items.map((item, index) => (
+                              <li key={`${entry.id}-unresolved-${index}`}>
+                                <bdi>{item.product_name}</bdi>
+                                {item.reason === 'unknown'
+                                  ? ' was not found in the catalogue.'
+                                  : ' matches multiple catalogue products.'}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               )
@@ -276,7 +423,11 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
             {pending && (
               <p className="chat-pending" role="status">
                 <LoaderCircle className="chat-spinner" size={17} aria-hidden="true" />
-                Waiting for a response from the local order parser...
+                {pendingAction === 'draft'
+                  ? 'Matching products and creating a priced draft...'
+                  : pendingAction === 'confirm'
+                    ? 'Checking stock and reserving your order...'
+                    : 'Releasing the stock reservation...'}
               </p>
             )}
           </div>
@@ -300,6 +451,9 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
               id={composerId}
               onChange={(event) => {
                 setDraft(event.target.value)
+                if (draftRequest.current?.orderText !== event.target.value) {
+                  draftRequest.current = null
+                }
                 setSubmitError(null)
               }}
               onKeyDown={handleComposerKeyDown}
@@ -317,10 +471,10 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
                   <ArrowUp size={18} aria-hidden="true" />
                 )}
                 {pending
-                  ? 'Parsing...'
+                  ? pendingAction === 'draft' ? 'Creating draft...' : pendingAction === 'confirm' ? 'Confirming...' : 'Releasing...'
                   : submitError?.retryable
-                    ? 'Retry parsing'
-                    : 'Send order'}
+                        ? 'Retry order request'
+                        : 'Send order'}
               </button>
             </div>
           </form>
@@ -328,8 +482,8 @@ export function CustomerChatPage({ api = customerChatApi }: CustomerChatPageProp
       </main>
 
       <footer className="chat-footer">
-        This chat stays in this browser session. Confirming details does not
-        create or save an order.
+        Order drafts and confirmations are stored locally in SQLite. No payment
+        gateway is connected.
       </footer>
     </div>
   )

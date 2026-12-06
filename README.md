@@ -45,25 +45,35 @@ configuration.
 
 ## Local order parsing
 
-The MCP server also provides `parse_customer_order`, which uses the installed
-local `llama3.2:3b` model through Ollama at `127.0.0.1:11434`. Start Ollama and
-ensure that model is available before calling the tool. Order parsing is
-read-only: it does not create products or modify inventory. It returns parsed
-items only when each product phrase and quantity can be verified in the
-customer's Hindi, Hinglish, or English text; otherwise it asks for
-clarification. The output is a draft and should be checked before use.
+The MCP server provides `parse_customer_order`, which uses the installed local
+`llama3.2:3b` model through Ollama at `127.0.0.1:11434`. Start Ollama and ensure
+that model is available before calling the tool. This parser remains read-only:
+it does not create products, orders, or modify inventory. It returns items only
+when product and quantity evidence can be verified in the customer's Hindi,
+Hinglish, or English text; otherwise it asks for clarification.
 
 The customer chat is available at `http://127.0.0.1:5173/order` while the Vite
 web app is running. It sends messages through the existing same-origin MCP
-proxy to `parse_customer_order`; the browser never calls Ollama directly. The
-page displays parser evidence and clarification results, but does not check
-catalogue prices or stock, save an order, or start a payment. Confirming the
-draft is only a local acknowledgement.
+proxy to `create_order_draft`; the server runs the local parser and performs
+catalogue matching and pricing. The browser never supplies prices and never
+calls Ollama directly. Unknown or ambiguous catalogue matches are not persisted.
+The page displays immutable product, unit, quantity, and integer-paise price
+snapshots, then requires explicit customer confirmation.
+
+Confirmation checks stock transactionally and reserves the requested
+quantities, but does not decrement inventory. The customer may explicitly
+cancel a confirmed unpaid order to release its reservation. The local-only
+`simulate_order_payment_success` MCP tool represents no payment gateway; only
+that deterministic operation atomically deducts stock and marks an order paid.
+All order data is stored in additive tables in the existing SQLite database.
+The existing product table has no unit field, so order units are preserved
+without conversion and stock counts must be maintained in the same unit used
+for the product's price and customer request.
 
 The frozen plan specifies Next.js and a FastAPI REST/SSE application. This
-repository still uses Vite/React and the existing NitroStack MCP transport; F05
-uses that current transport rather than adding a second backend or migrating
-frameworks.
+repository still uses Vite/React and the existing NitroStack MCP transport;
+F05 and F06 use that current architecture rather than adding a second backend
+or migrating frameworks.
 
 Run backend and frontend tests:
 

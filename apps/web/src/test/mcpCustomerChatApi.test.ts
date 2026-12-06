@@ -28,6 +28,14 @@ const inventoryToolNames = [
   'get_server_info',
 ]
 
+const orderToolNames = [
+  'create_order_draft',
+  'get_order',
+  'confirm_order',
+  'release_order_reservation',
+  'simulate_order_payment_success',
+]
+
 const parsedResponse: OrderParseOutput = {
   status: 'parsed',
   items: [{
@@ -48,7 +56,7 @@ function createInMemoryApi(response: Record<string, unknown>, isError = false) {
     { capabilities: { tools: {} } },
   )
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...inventoryToolNames, 'parse_customer_order'].map((name) => ({
+    tools: [...inventoryToolNames, ...orderToolNames, 'parse_customer_order'].map((name) => ({
       name,
       description: name,
       inputSchema: { type: 'object', properties: {} },

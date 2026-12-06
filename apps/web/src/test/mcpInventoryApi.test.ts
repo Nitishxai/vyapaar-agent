@@ -22,7 +22,28 @@ const toolNames = [
   'delete_product',
   'get_low_stock_products',
   'get_server_info',
+  'create_order_draft',
+  'get_order',
+  'confirm_order',
+  'release_order_reservation',
+  'simulate_order_payment_success',
 ]
+
+const persistedOrder = {
+  order_id: 7,
+  status: 'draft',
+  total_paise: 246,
+  items: [{
+    product_id: 3,
+    product_name: 'Tea',
+    unit: 'pack',
+    quantity: 2,
+    unit_price_paise: 123,
+    line_total_paise: 246,
+  }],
+  created_at: '2026-01-01T00:00:00+00:00',
+  updated_at: '2026-01-01T00:00:00+00:00',
+}
 
 function createInMemoryMcpServer() {
   const server = new Server(
@@ -92,6 +113,36 @@ function createInMemoryMcpServer() {
           status: 'running',
         }
         break
+      case 'create_order_draft':
+        response = {
+          status: 'draft',
+          order: persistedOrder,
+          unresolved_items: [],
+          message: 'Order draft created.',
+          replayed: false,
+        }
+        break
+      case 'get_order':
+        response = persistedOrder
+        break
+      case 'confirm_order':
+        response = {
+          order: { ...persistedOrder, status: 'confirmed' },
+          replayed: false,
+        }
+        break
+      case 'release_order_reservation':
+        response = {
+          order: { ...persistedOrder, status: 'cancelled' },
+          replayed: false,
+        }
+        break
+      case 'simulate_order_payment_success':
+        response = {
+          order: { ...persistedOrder, status: 'paid' },
+          replayed: false,
+        }
+        break
       default:
         throw new Error(`Unexpected tool: ${name}`)
     }
@@ -124,8 +175,8 @@ async function connectedClient(): Promise<Client> {
   return client
 }
 
-describe('NitroStack MCP inventory adapter', () => {
-  it('discovers all seven existing tools and maps each UI action to its MCP tool', async () => {
+describe('NitroStack MCP inventory and order adapter', () => {
+  it('discovers existing tools and maps inventory UI actions to MCP tools', async () => {
     const { api, calls } = await connectedApi()
     expect(new Set(await api.listTools())).toEqual(new Set(toolNames))
 
@@ -139,6 +190,7 @@ describe('NitroStack MCP inventory adapter', () => {
       stock_quantity: 4,
       low_stock_threshold: 2,
     })
+
     await api.updateProduct({ product_id: 7, stock_quantity: 3 })
     await api.deleteProduct(7, 'DELETE')
     expect((await api.getServerInfo()).nitrostack_version).toBe('0.5.0')
@@ -155,6 +207,42 @@ describe('NitroStack MCP inventory adapter', () => {
     expect(calls.find((call) => call.name === 'delete_product')?.args).toEqual({
       product_id: 7,
       confirmation: 'DELETE',
+    })
+  })
+
+  it('creates, confirms, and releases orders without sending client prices', async () => {
+    const { api, calls } = await connectedApi()
+    const createKey = '10000000-0000-4000-8000-000000000001'
+    const confirmKey = '10000000-0000-4000-8000-000000000002'
+    const releaseKey = '10000000-0000-4000-8000-000000000003'
+
+    await expect(api.createOrderDraft('2 packs tea', createKey))
+      .resolves.toMatchObject({ status: 'draft', order: { total_paise: 246 } })
+    await expect(api.confirmOrder(7, confirmKey))
+      .resolves.toMatchObject({ order: { status: 'confirmed' } })
+    await expect(api.releaseOrderReservation(7, releaseKey))
+      .resolves.toMatchObject({ order: { status: 'cancelled' } })
+
+    expect(calls.map((call) => call.name)).toEqual([
+      'create_order_draft',
+      'confirm_order',
+      'release_order_reservation',
+    ])
+    expect(calls[0].args).toEqual({
+      order_text: '2 packs tea',
+      idempotency_key: createKey,
+    })
+    expect(calls[0].args).not.toHaveProperty('price')
+    expect(calls[0].args).not.toHaveProperty('unit_price')
+    expect(calls[1].args).toEqual({
+      order_id: 7,
+      confirmation: 'CONFIRM',
+      idempotency_key: confirmKey,
+    })
+    expect(calls[2].args).toEqual({
+      order_id: 7,
+      confirmation: 'RELEASE',
+      idempotency_key: releaseKey,
     })
   })
 
@@ -212,6 +300,44 @@ describe('NitroStack MCP inventory adapter', () => {
     await expect(
       new NitroStackInventoryApi(async () => client).deleteProduct(7, 'DELETE'),
     ).rejects.toMatchObject({ kind: 'protocol' })
+  })
+
+  it('rejects order totals that do not match the persisted line snapshots', async () => {
+    const client = await connectedClient()
+    const malformedResult: CallToolResult = {
+    content: [{ type: 'text', text: '{"invalid":"response"}' }],
+    structuredContent: {
+      status: 'draft',
+      order: { ...persistedOrder, total_paise: 999 },
+      unresolved_items: [],
+      message: 'Draft',
+      replayed: false,
+    },
+    }
+    vi.spyOn(client, 'callTool').mockResolvedValueOnce(malformedResult)
+
+    await expect(
+    new NitroStackInventoryApi(async () => client).createOrderDraft(
+      '2 packs tea',
+      '10000000-0000-4000-8000-000000000001',
+    ),
+    ).rejects.toMatchObject({ kind: 'protocol' })
+  })
+
+  it('does not retry non-idempotent order writes automatically', async () => {
+    let attempts = 0
+    const api = new NitroStackInventoryApi(async () => {
+    attempts += 1
+    throw new TypeError('Connection failed')
+    })
+
+    await expect(
+    api.createOrderDraft(
+      '2 packs tea',
+      '10000000-0000-4000-8000-000000000001',
+    ),
+    ).rejects.toMatchObject({ kind: 'connection' })
+    expect(attempts).toBe(1)
   })
 
   it('reconnects after an interrupted session and recovers when the server is available again', async () => {

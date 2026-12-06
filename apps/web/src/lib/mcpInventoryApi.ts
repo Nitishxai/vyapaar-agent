@@ -10,11 +10,19 @@ import type {
   ServerInfo,
 } from '../types/inventory'
 import {
+  OrderInputValidationError,
   OrderResponseValidationError,
+  validateOrderActionResult,
+  validateOrderDraftResult,
   validateOrderParseOutput,
   validateOrderText,
 } from '../types/orders'
-import type { CustomerChatApi, OrderParseOutput } from '../types/orders'
+import type {
+  CustomerChatApi,
+  OrderActionResult,
+  OrderDraftResult,
+  OrderParseOutput,
+} from '../types/orders'
 
 const REQUIRED_TOOLS = [
   'create_product',
@@ -24,6 +32,11 @@ const REQUIRED_TOOLS = [
   'delete_product',
   'get_low_stock_products',
   'get_server_info',
+  'create_order_draft',
+  'get_order',
+  'confirm_order',
+  'release_order_reservation',
+  'simulate_order_payment_success',
 ] as const
 
 export const MCP_REQUEST_TIMEOUT_MS = 8_000
@@ -449,6 +462,83 @@ export class NitroStackInventoryApi implements InventoryApi, CustomerChatApi {
       throw error
     }
   }
+
+  async createOrderDraft(
+    orderText: string,
+    idempotencyKey: string,
+  ): Promise<OrderDraftResult> {
+    const normalizedText = validateOrderText(orderText)
+    if (!isUuid(idempotencyKey)) {
+      throw new OrderInputValidationError('A valid order request key is required.')
+    }
+    const result = await this.call(
+      'create_order_draft',
+      { order_text: normalizedText, idempotency_key: idempotencyKey },
+      false,
+      ORDER_PARSE_TIMEOUT_MS,
+    )
+    try {
+      return validateOrderDraftResult(result)
+    } catch (error) {
+      if (error instanceof OrderResponseValidationError) {
+        throw new InventoryApiError(error.message, 'protocol')
+      }
+      throw error
+    }
+  }
+
+  async confirmOrder(
+    orderId: number,
+    idempotencyKey: string,
+  ): Promise<OrderActionResult> {
+    return this.callOrderAction(
+      'confirm_order',
+      { order_id: orderId, confirmation: 'CONFIRM', idempotency_key: idempotencyKey },
+    )
+  }
+
+  async releaseOrderReservation(
+    orderId: number,
+    idempotencyKey: string,
+  ): Promise<OrderActionResult> {
+    return this.callOrderAction(
+      'release_order_reservation',
+      { order_id: orderId, confirmation: 'RELEASE', idempotency_key: idempotencyKey },
+    )
+  }
+
+  private async callOrderAction(
+    name: 'confirm_order' | 'release_order_reservation',
+    args: Record<string, unknown>,
+  ): Promise<OrderActionResult> {
+    if (
+      typeof args.order_id !== 'number'
+      || !Number.isSafeInteger(args.order_id)
+      || args.order_id <= 0
+      || typeof args.idempotency_key !== 'string'
+      || !isUuid(args.idempotency_key)
+    ) {
+      throw new OrderInputValidationError('A valid order ID and request key are required.')
+    }
+    const result = await this.call(name, args)
+    try {
+      const validated = validateOrderActionResult(result)
+      if (validated.order.order_id !== args.order_id) {
+        throw new OrderResponseValidationError()
+      }
+      return validated
+    } catch (error) {
+      if (error instanceof OrderResponseValidationError) {
+        throw new InventoryApiError(error.message, 'protocol')
+      }
+      throw error
+    }
+  }
+}
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+    .test(value)
 }
 
 export const inventoryApi = new NitroStackInventoryApi()

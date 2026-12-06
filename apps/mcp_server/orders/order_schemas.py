@@ -1,7 +1,14 @@
 import re
 from typing import Literal, Self
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 OrderUnit = Literal["kg", "g", "litre", "ml", "piece", "pack"]
 
@@ -84,6 +91,78 @@ class OrderParseOutput(BaseModel):
         if self.status == "needs_clarification" and self.items:
             raise ValueError("uncertain orders must not return partial items")
         return self
+
+
+OrderStatus = Literal["draft", "confirmed", "paid", "cancelled"]
+UnresolvedProductReason = Literal["unknown", "ambiguous"]
+
+
+class CreateOrderDraftInput(OrderInput):
+    idempotency_key: UUID
+
+
+class OrderIdInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    order_id: int = Field(strict=True, gt=0)
+
+
+class ConfirmOrderInput(OrderIdInput):
+    confirmation: Literal["CONFIRM"]
+    idempotency_key: UUID
+
+
+class ReleaseOrderReservationInput(OrderIdInput):
+    confirmation: Literal["RELEASE"]
+    idempotency_key: UUID
+
+
+class SimulatePaymentSuccessInput(OrderIdInput):
+    idempotency_key: UUID
+
+
+class OrderItemOutput(BaseModel):
+    product_id: int
+    product_name: str
+    unit: OrderUnit | None
+    quantity: int
+    unit_price_paise: int
+    line_total_paise: int
+
+
+class OrderOutput(BaseModel):
+    order_id: int
+    status: OrderStatus
+    total_paise: int
+    items: list[OrderItemOutput]
+    created_at: str
+    updated_at: str
+
+
+class UnresolvedProductOutput(BaseModel):
+    product_name: str
+    reason: UnresolvedProductReason
+
+
+class OrderDraftResult(BaseModel):
+    status: Literal["draft", "needs_clarification"]
+    order: OrderOutput | None
+    unresolved_items: list[UnresolvedProductOutput]
+    message: str
+    replayed: bool = False
+
+    @model_validator(mode="after")
+    def require_order_for_draft_only(self) -> Self:
+        if (self.status == "draft") != (self.order is not None):
+            raise ValueError("draft results require an order; clarification results do not")
+        if self.status == "needs_clarification" and not self.message.strip():
+            raise ValueError("clarification results require a message")
+        return self
+
+
+class OrderActionOutput(BaseModel):
+    order: OrderOutput
+    replayed: bool
 
 
 QUANTITY_WORDS: dict[str, int] = {

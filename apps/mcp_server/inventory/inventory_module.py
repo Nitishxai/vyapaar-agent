@@ -8,7 +8,7 @@ from apps.mcp_server.inventory.inventory_tools import InventoryTools
     name="inventory",
     controllers=[InventoryTools],
     providers=[ProductRepository],
-    exports=[],
+    exports=[ProductRepository],
 )
 class InventoryModule:
     pass

@@ -279,9 +279,36 @@
   line-height: 1.55;
 }
 
+.order-total {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--chat-rule);
+  font-variant-numeric: tabular-nums;
+}
+
+.order-total strong {
+  font-size: 15px;
+}
+
 .clarification-note {
   padding-top: 12px;
   border-top: 1px solid var(--chat-rule);
+}
+
+.clarification-note p {
+  margin: 0;
+}
+
+.clarification-note ul {
+  margin: 9px 0 0;
+  padding-left: 20px;
+}
+
+.clarification-note li + li {
+  margin-top: 5px;
 }
 
 .confirmation-panel {
@@ -329,7 +356,8 @@
 }
 
 .chat-confirm-button,
-.chat-send-button {
+.chat-send-button,
+.chat-secondary-button {
   display: inline-flex;
   min-height: 42px;
   align-items: center;
@@ -351,8 +379,19 @@
   border-color: var(--chat-green-dark);
 }
 
+.chat-secondary-button {
+  color: var(--chat-green-dark);
+  background: transparent;
+}
+
+.chat-secondary-button:hover:not(:disabled) {
+  color: #fff;
+  background: var(--chat-green-dark);
+}
+
 .chat-confirm-button:disabled,
-.chat-send-button:disabled {
+.chat-send-button:disabled,
+.chat-secondary-button:disabled {
   cursor: not-allowed;
   opacity: 0.62;
 }
@@ -547,7 +586,8 @@
     flex-direction: column;
   }
 
-  .chat-confirm-button {
+  .chat-confirm-button,
+  .chat-secondary-button {
     align-self: flex-start;
   }
 
