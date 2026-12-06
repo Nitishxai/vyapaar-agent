@@ -1,0 +1,118 @@
+:root {
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  color: #f4f3ef;
+  background: #101014;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  --canvas: #101014;
+  --surface: #19191f;
+  --surface-raised: #222228;
+  --surface-strong: #2a2a31;
+  --rule: #37373f;
+  --ink: #f4f3ef;
+  --muted: #b8b7bd;
+  --subtle: #92919a;
+  --lime: #d6fa43;
+  --lime-ink: #171a0d;
+  --amber: #f2bf57;
+  --red: #ff8078;
+  --green: #94dba4;
+  --focus: #e5ff78;
+  font-variant-numeric: tabular-nums;
+  color-scheme: dark;
+  accent-color: var(--lime);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  min-height: 100%;
+  scrollbar-color: #505059 var(--canvas);
+  scrollbar-width: thin;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  background: var(--canvas);
+}
+
+body,
+button,
+input {
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+}
+
+button,
+input {
+  font-size: inherit;
+}
+
+button {
+  color: inherit;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+input::placeholder {
+  color: #aaa9b1;
+  opacity: 1;
+}
+
+input::selection,
+::selection {
+  color: var(--lime-ink);
+  background: var(--lime);
+}
+
+a {
+  color: inherit;
+  text-decoration-color: var(--lime);
+  text-underline-offset: 3px;
+}
+
+svg {
+  flex: 0 0 auto;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  clip-path: inset(50%);
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
