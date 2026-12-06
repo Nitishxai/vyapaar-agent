@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   CircleAlert,
+  FileDown,
   LoaderCircle,
   RotateCcw,
 } from 'lucide-react'
@@ -20,6 +21,7 @@ import type {
   PersistedOrder,
 } from '../types/orders'
 import type {
+  InvoiceMetadata,
   PaymentSimulationApi,
   SimulatedPaymentSession,
 } from '../types/payments'
@@ -95,6 +97,10 @@ export function CustomerChatPage({
   const [pendingAction, setPendingAction] = useState<'draft' | 'confirm' | 'release' | null>(null)
   const [submitError, setSubmitError] = useState<ChatError | null>(null)
   const [actionErrors, setActionErrors] = useState<Record<number, string>>({})
+  const [invoices, setInvoices] = useState<Record<number, InvoiceMetadata>>({})
+  const [invoiceLoadingOrderId, setInvoiceLoadingOrderId] = useState<number | null>(null)
+  const [downloadingInvoiceOrderId, setDownloadingInvoiceOrderId] = useState<number | null>(null)
+  const [invoiceErrors, setInvoiceErrors] = useState<Record<number, string>>({})
   const [confirmationChecked, setConfirmationChecked] = useState(false)
   const [releaseChecked, setReleaseChecked] = useState(false)
   const [activePayment, setActivePayment] = useState<{
@@ -102,6 +108,8 @@ export function CustomerChatPage({
     order: PersistedOrder
   } | null>(null)
   const requestInFlight = useRef(false)
+  const invoiceRequestInFlight = useRef(new Set<number>())
+  const invoiceCheckedKeys = useRef(new Set<string>())
   const draftRequest = useRef<{ orderText: string; key: string } | null>(null)
   const confirmationKeys = useRef(new Map<number, string>())
   const releaseKeys = useRef(new Map<number, string>())
@@ -119,6 +127,107 @@ export function CustomerChatPage({
       document.title = previousTitle
     }
   }, [])
+
+  const checkInvoiceEligibility = useCallback(async (
+    orderId: number,
+    paymentSession: SimulatedPaymentSession,
+    paymentIdempotencyKey: string | undefined,
+  ) => {
+    if (
+      !paymentApi.issueOrGetInvoice
+      || !paymentApi.downloadInvoicePdf
+      || !paymentIdempotencyKey
+      || invoiceRequestInFlight.current.has(orderId)
+    ) {
+      return
+    }
+    invoiceRequestInFlight.current.add(orderId)
+    setInvoiceLoadingOrderId(orderId)
+    setInvoiceErrors((current) => {
+      const next = { ...current }
+      delete next[orderId]
+      return next
+    })
+    try {
+      const metadata = await paymentApi.issueOrGetInvoice(
+        orderId,
+        paymentSession.id,
+        paymentSession.simulated_reference,
+        paymentIdempotencyKey,
+      )
+      setInvoices((current) => ({ ...current, [orderId]: metadata }))
+    } catch (cause) {
+      const message = cause instanceof Error
+        ? cause.message
+        : 'Invoice download is currently unavailable for this order.'
+      setInvoiceErrors((current) => ({ ...current, [orderId]: message }))
+    } finally {
+      invoiceRequestInFlight.current.delete(orderId)
+      setInvoiceLoadingOrderId((current) => (current === orderId ? null : current))
+    }
+  }, [paymentApi])
+
+  useEffect(() => {
+    if (!paymentApi.issueOrGetInvoice || !paymentApi.downloadInvoicePdf) return
+    for (const entry of entries) {
+      if (entry.sender !== 'assistant') continue
+      const order = entry.output.order
+      const session = entry.paymentSession
+      if (
+        order
+        && (order.status === 'paid' || order.status === 'confirmed')
+        && session?.status === 'PAID_SIMULATED'
+      ) {
+        const key = `${order.order_id}:${session.id}:${order.status}`
+        if (!invoiceCheckedKeys.current.has(key)) {
+          invoiceCheckedKeys.current.add(key)
+          void checkInvoiceEligibility(order.order_id, session, entry.paymentIdempotencyKey)
+        }
+      }
+    }
+  }, [entries, paymentApi, checkInvoiceEligibility])
+
+  async function handleDownloadInvoice(orderId: number) {
+    const invoice = invoices[orderId]
+    if (
+      !invoice?.invoice_access_token
+      || !paymentApi.downloadInvoicePdf
+      || invoiceRequestInFlight.current.has(orderId)
+    ) {
+      return
+    }
+    invoiceRequestInFlight.current.add(orderId)
+    setDownloadingInvoiceOrderId(orderId)
+    setInvoiceErrors((current) => {
+      const next = { ...current }
+      delete next[orderId]
+      return next
+    })
+    try {
+      const { blob, filename } = await paymentApi.downloadInvoicePdf(
+        orderId,
+        invoice.invoice_access_token,
+      )
+      if (typeof URL.createObjectURL === 'function') {
+        const objectUrl = URL.createObjectURL(blob)
+        const anchor = document.createElement('a')
+        anchor.href = objectUrl
+        anchor.download = filename
+        document.body.appendChild(anchor)
+        anchor.click()
+        anchor.remove()
+        URL.revokeObjectURL(objectUrl)
+      }
+    } catch (cause) {
+      const message = cause instanceof Error
+        ? cause.message
+        : 'Could not download the invoice PDF.'
+      setInvoiceErrors((current) => ({ ...current, [orderId]: message }))
+    } finally {
+      invoiceRequestInFlight.current.delete(orderId)
+      setDownloadingInvoiceOrderId((current) => (current === orderId ? null : current))
+    }
+  }
 
   async function submitOrder() {
     if (requestInFlight.current) return
@@ -471,10 +580,48 @@ export function CustomerChatPage({
                               )}
                             </div>
                             {entry.paymentSession?.status === 'PAID_SIMULATED' && (
-                              <p className="confirmation-status" role="status">
-                                Success was simulated only. The stock reservation remains;
-                                no inventory was deducted in F07.
-                              </p>
+                              <div className="invoice-section">
+                                <p className="confirmation-status" role="status">
+                                  Success was simulated only. The stock reservation remains
+                                  until F08 stock finalization is committed.
+                                </p>
+                                {paymentApi.issueOrGetInvoice && paymentApi.downloadInvoicePdf && (
+                                  <div className="confirmation-actions">
+                                    {invoiceLoadingOrderId === order.order_id && (
+                                      <p className="confirmation-status" role="status">
+                                        <LoaderCircle className="chat-spinner" size={16} aria-hidden="true" />
+                                        Checking invoice eligibility...
+                                      </p>
+                                    )}
+                                    {invoices[order.order_id] && (
+                                      <>
+                                        <p className="confirmation-status" role="status">
+                                          Invoice reference:{' '}
+                                          <strong>{invoices[order.order_id].invoice_number}</strong>
+                                          {' '}— SIMULATED — NO REAL MONEY TRANSFERRED
+                                        </p>
+                                        <button
+                                          className="chat-confirm-button"
+                                          disabled={downloadingInvoiceOrderId === order.order_id}
+                                          onClick={() => void handleDownloadInvoice(order.order_id)}
+                                          type="button"
+                                        >
+                                          <FileDown size={17} aria-hidden="true" />
+                                          {downloadingInvoiceOrderId === order.order_id
+                                            ? 'Preparing PDF invoice...'
+                                            : 'Download Invoice PDF'}
+                                        </button>
+                                      </>
+                                    )}
+                                    {invoiceErrors[order.order_id] && (
+                                      <p className="chat-error" role="alert">
+                                        <CircleAlert size={18} aria-hidden="true" />
+                                        {invoiceErrors[order.order_id]}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
                             )}
                             {entry.paymentSession?.status !== 'PENDING'
                               && entry.paymentSession?.status !== 'PAID_SIMULATED' && (
@@ -504,10 +651,50 @@ export function CustomerChatPage({
                         )}
 
                         {order.status === 'paid' && (
-                          <p className="confirmation-status" role="status">
-                            <Check size={17} aria-hidden="true" />
-                            This order is already marked paid in its persisted record.
-                          </p>
+                          <div className="invoice-section">
+                            <p className="confirmation-status" role="status">
+                              <Check size={17} aria-hidden="true" />
+                              This order is already marked paid in its persisted record.
+                            </p>
+                            {entry.paymentSession?.status === 'PAID_SIMULATED'
+                              && paymentApi.issueOrGetInvoice
+                              && paymentApi.downloadInvoicePdf && (
+                                <div className="confirmation-actions">
+                                  {invoiceLoadingOrderId === order.order_id && (
+                                    <p className="confirmation-status" role="status">
+                                      <LoaderCircle className="chat-spinner" size={16} aria-hidden="true" />
+                                      Checking invoice eligibility...
+                                    </p>
+                                  )}
+                                  {invoices[order.order_id] && (
+                                    <>
+                                      <p className="confirmation-status" role="status">
+                                        Invoice reference:{' '}
+                                        <strong>{invoices[order.order_id].invoice_number}</strong>
+                                        {' '}— SIMULATED — NO REAL MONEY TRANSFERRED
+                                      </p>
+                                      <button
+                                        className="chat-confirm-button"
+                                        disabled={downloadingInvoiceOrderId === order.order_id}
+                                        onClick={() => void handleDownloadInvoice(order.order_id)}
+                                        type="button"
+                                      >
+                                        <FileDown size={17} aria-hidden="true" />
+                                        {downloadingInvoiceOrderId === order.order_id
+                                          ? 'Preparing PDF invoice...'
+                                          : 'Download Invoice PDF'}
+                                      </button>
+                                    </>
+                                  )}
+                                  {invoiceErrors[order.order_id] && (
+                                    <p className="chat-error" role="alert">
+                                      <CircleAlert size={18} aria-hidden="true" />
+                                      {invoiceErrors[order.order_id]}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                          </div>
                         )}
                         {order.status === 'cancelled' && (
                           <p className="confirmation-status" role="status">

@@ -31,6 +31,16 @@ export interface PaymentSimulationApi {
     action: SimulatedPaymentAction,
     simulationActionToken: string,
   ): Promise<SimulatedPaymentSession>
+  issueOrGetInvoice?(
+    orderId: number,
+    paymentId: number,
+    simulatedReference: string,
+    paymentIdempotencyKey: string,
+  ): Promise<InvoiceMetadata>
+  downloadInvoicePdf?(
+    orderId: number,
+    accessToken: string,
+  ): Promise<{ blob: Blob; filename: string }>
 }
 
 export class PaymentApiError extends Error {
@@ -133,5 +143,82 @@ export function validateSimulatedPaymentSession(
     decided_at: value.decided_at,
     demo_mode_active: value.demo_mode_active,
     simulation_action_token: value.simulation_action_token,
+  }
+}
+export interface InvoiceMetadata {
+  invoice_id: number
+  invoice_number: string
+  order_id: number
+  payment_id: number
+  subtotal_paise: number
+  tax_paise: number
+  total_paise: number
+  shop_name: string
+  customer_name: string
+  payment_status: 'PAID_SIMULATED'
+  payment_reference: string
+  created_at: string
+  invoice_access_token: string | null
+  token_expires_at: string | null
+}
+
+const INVOICE_METADATA_KEYS = [
+  'invoice_id',
+  'invoice_number',
+  'order_id',
+  'payment_id',
+  'subtotal_paise',
+  'tax_paise',
+  'total_paise',
+  'shop_name',
+  'customer_name',
+  'payment_status',
+  'payment_reference',
+  'created_at',
+  'invoice_access_token',
+  'token_expires_at',
+]
+
+export function validateInvoiceMetadata(value: unknown): InvoiceMetadata {
+  if (
+    !isRecord(value)
+    || !hasExactKeys(value, INVOICE_METADATA_KEYS)
+    || !isPositiveSafeInteger(value.invoice_id)
+    || typeof value.invoice_number !== 'string'
+    || !/^INV-[0-9]{4}-[0-9]{6,}$/.test(value.invoice_number)
+    || !isPositiveSafeInteger(value.order_id)
+    || !isPositiveSafeInteger(value.payment_id)
+    || !isNonNegativeSafeInteger(value.subtotal_paise)
+    || !isNonNegativeSafeInteger(value.tax_paise)
+    || !isNonNegativeSafeInteger(value.total_paise)
+    || value.total_paise !== value.subtotal_paise + value.tax_paise
+    || typeof value.shop_name !== 'string'
+    || typeof value.customer_name !== 'string'
+    || value.payment_status !== 'PAID_SIMULATED'
+    || typeof value.payment_reference !== 'string'
+    || !isDateTime(value.created_at)
+    || (
+      value.invoice_access_token !== null
+      && (typeof value.invoice_access_token !== 'string' || value.invoice_access_token.length < 16)
+    )
+  ) {
+    throw new PaymentResponseValidationError()
+  }
+
+  return {
+    invoice_id: value.invoice_id,
+    invoice_number: value.invoice_number,
+    order_id: value.order_id,
+    payment_id: value.payment_id,
+    subtotal_paise: value.subtotal_paise,
+    tax_paise: value.tax_paise,
+    total_paise: value.total_paise,
+    shop_name: value.shop_name,
+    customer_name: value.customer_name,
+    payment_status: 'PAID_SIMULATED',
+    payment_reference: value.payment_reference,
+    created_at: value.created_at,
+    invoice_access_token: value.invoice_access_token,
+    token_expires_at: typeof value.token_expires_at === 'string' ? value.token_expires_at : null,
   }
 }

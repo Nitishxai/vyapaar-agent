@@ -5,6 +5,13 @@ from fastapi import FastAPI, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from apps.api.invoice_api import create_invoice_router
+from apps.mcp_server.billing.invoice_repository import InvoiceRepository
+from apps.mcp_server.billing.invoice_service import (
+    InvoiceService,
+    InvoiceServiceError,
+)
+from apps.mcp_server.billing.payment_repository import PaymentRepository
 from apps.mcp_server.billing.payment_schemas import (
     CompleteSimulatedPaymentInput,
     CreateSimulatedPaymentInput,
@@ -16,16 +23,22 @@ from apps.mcp_server.billing.payment_service import (
 )
 from apps.mcp_server.inventory.inventory_repository import ProductRepository
 from apps.mcp_server.orders.order_repository import OrderRepository
-from apps.mcp_server.billing.payment_repository import PaymentRepository
+
 
 def create_payment_api(
     payment_service: PaymentSimulationService | None = None,
     *,
     service_factory: Callable[[], PaymentSimulationService] | None = None,
+    invoice_service: InvoiceService | None = None,
+    invoice_service_factory: Callable[[], InvoiceService] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Vyapaar Agent Payments", docs_url=None, redoc_url=None)
     app.state.payment_service = payment_service
     app.state.payment_service_factory = service_factory or _build_default_service
+    app.state.invoice_service = invoice_service
+    app.state.invoice_service_factory = (
+        invoice_service_factory or _build_default_invoice_service
+    )
 
     @app.middleware("http")
     async def assign_request_id(request: Request, call_next):
@@ -43,9 +56,31 @@ def create_payment_api(
             app.state.payment_service = service
         return service
 
+    def get_invoice_service() -> InvoiceService:
+        service = app.state.invoice_service
+        if service is None:
+            service = app.state.invoice_service_factory()
+            app.state.invoice_service = service
+        return service
+
     @app.exception_handler(PaymentSimulationError)
     async def payment_error_handler(
         request: Request, error: PaymentSimulationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=error.status_code,
+            content={
+                "error": {
+                    "code": error.code,
+                    "message": str(error),
+                    "request_id": request.state.request_id,
+                }
+            },
+        )
+
+    @app.exception_handler(InvoiceServiceError)
+    async def invoice_error_handler(
+        request: Request, error: InvoiceServiceError
     ) -> JSONResponse:
         return JSONResponse(
             status_code=error.status_code,
@@ -133,6 +168,7 @@ def create_payment_api(
             request_id=request.state.request_id,
         )
 
+    app.include_router(create_invoice_router(get_invoice_service))
     return app
 
 
@@ -140,3 +176,9 @@ def _build_default_service() -> PaymentSimulationService:
     products = ProductRepository()
     orders = OrderRepository(products)
     return PaymentSimulationService(PaymentRepository(orders))
+
+
+def _build_default_invoice_service() -> InvoiceService:
+    products = ProductRepository()
+    orders = OrderRepository(products)
+    return InvoiceService(InvoiceRepository(orders))

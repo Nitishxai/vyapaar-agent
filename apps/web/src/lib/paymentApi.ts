@@ -1,4 +1,5 @@
 import type {
+  InvoiceMetadata,
   PaymentSimulationApi,
   SimulatedPaymentAction,
   SimulatedPaymentSession,
@@ -6,6 +7,7 @@ import type {
 import {
   PaymentApiError,
   PaymentResponseValidationError,
+  validateInvoiceMetadata,
   validateSimulatedPaymentSession,
 } from '../types/payments'
 
@@ -76,6 +78,100 @@ export class HttpPaymentApi implements PaymentSimulationApi {
         simulation_action_token: simulationActionToken,
       }),
     })
+  }
+
+  async issueOrGetInvoice(
+    orderId: number,
+    paymentId: number,
+    simulatedReference: string,
+    paymentIdempotencyKey: string,
+  ): Promise<InvoiceMetadata> {
+    let response: Response
+    try {
+      response = await this.fetchImpl(`/api/orders/${orderId}/invoice`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          payment_id: paymentId,
+          simulated_reference: simulatedReference,
+          payment_idempotency_key: paymentIdempotencyKey,
+        }),
+      })
+    } catch {
+      throw new PaymentApiError(
+        'INVOICE_SERVICE_UNAVAILABLE',
+        'Could not reach the local invoice service. Retry when it is available.',
+      )
+    }
+
+    let body: unknown
+    try {
+      body = await response.json() as unknown
+    } catch {
+      throw new PaymentApiError(
+        'INVOICE_INVALID_RESPONSE',
+        'The local invoice service returned an unreadable response.',
+      )
+    }
+
+    if (!response.ok) throw errorFromResponse(body)
+
+    try {
+      return validateInvoiceMetadata(body)
+    } catch (error) {
+      if (error instanceof PaymentResponseValidationError) {
+        throw new PaymentApiError(
+          'INVOICE_INVALID_RESPONSE',
+          'The invoice metadata could not be verified.',
+        )
+      }
+      throw error
+    }
+  }
+
+  async downloadInvoicePdf(
+    orderId: number,
+    accessToken: string,
+  ): Promise<{ blob: Blob; filename: string }> {
+    let response: Response
+    try {
+      response = await this.fetchImpl(`/api/orders/${orderId}/invoice/download`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        credentials: 'same-origin',
+        cache: 'no-store',
+      })
+    } catch {
+      throw new PaymentApiError(
+        'INVOICE_SERVICE_UNAVAILABLE',
+        'Could not reach the local invoice service to download the PDF.',
+      )
+    }
+
+    if (!response.ok) {
+      let body: unknown = null
+      try {
+        body = await response.json() as unknown
+      } catch {
+        // Fallback to generic error below
+      }
+      throw errorFromResponse(body)
+    }
+
+    const contentType = response.headers.get('Content-Type') ?? ''
+    if (!contentType.toLowerCase().includes('application/pdf')) {
+      throw new PaymentApiError(
+        'INVOICE_INVALID_RESPONSE',
+        'The invoice endpoint did not return a PDF document.',
+      )
+    }
+
+    const disposition = response.headers.get('Content-Disposition') ?? ''
+    const match = /filename="([A-Za-z0-9_-]+\.pdf)"/.exec(disposition)
+    const filename = match?.[1] ?? `invoice-order-${orderId}.pdf`
+    const blob = await response.blob()
+    return { blob, filename }
   }
 
   private async request(
