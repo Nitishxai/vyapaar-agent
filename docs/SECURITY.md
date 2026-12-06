@@ -1,0 +1,21 @@
+# Local security boundaries
+
+Vyapaar Agent is designed to run on one trusted local machine. The MCP server
+binds to `127.0.0.1` and rejects configured hosts other than `127.0.0.1` and
+`localhost`. It disables CORS and applies strict Host and Origin checks before
+dispatching HTTP requests. Host headers must use the configured MCP port;
+browser Origins are limited to the Vite development origins on ports 5173 and
+5174. The Vite proxy sends `/mcp` requests to `127.0.0.1:3000`, so the browser
+does not need cross-origin CORS access.
+
+The legacy `/sse` and `/mcp/messages/` routes are disabled. Use Streamable HTTP
+at `/mcp`.
+
+NitroStack's HTTP transport also validates JSON request content types and
+limits request bodies. Keep the MCP server on its loopback interface; this
+project does not provide user authentication or authorization and is not
+configured for LAN or public exposure.
+
+Inventory SQL values are parameterized, and SQLite writes use transactions.
+Order parsing contacts only the configured local Ollama endpoint and does not
+write inventory data.
