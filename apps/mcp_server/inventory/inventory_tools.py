@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import sqlite3
 from collections.abc import Callable
@@ -8,6 +9,8 @@ from nitrostack.core.decorators import ToolAnnotations
 
 from apps.mcp_server.inventory.inventory_repository import ProductRepository
 from apps.mcp_server.inventory.inventory_schemas import (
+    ConfirmStockDeductionInput,
+    ConfirmStockDeductionOutput,
     DeleteProductInput,
     DeleteProductOutput,
     ProductCreateInput,
@@ -16,6 +19,9 @@ from apps.mcp_server.inventory.inventory_schemas import (
     ProductLookupInput,
     ProductOutput,
     ProductUpdateInput,
+)
+from apps.mcp_server.inventory.stock_finalization_service import (
+    StockFinalizationService,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,10 +38,15 @@ def _run_database_operation(operation: Callable[[], Result]) -> Result:
         ) from error
 
 
-@injectable(deps=[ProductRepository])
+@injectable(deps=[ProductRepository, StockFinalizationService])
 class InventoryTools:
-    def __init__(self, products: ProductRepository) -> None:
+    def __init__(
+        self,
+        products: ProductRepository,
+        finalization: StockFinalizationService,
+    ) -> None:
         self.products = products
+        self.finalization = finalization
 
     @tool(
         name="create_product",
@@ -154,3 +165,36 @@ class InventoryTools:
         return DeleteProductOutput(
             deleted=True, product_id=input.product_id
         ).model_dump(mode="json")
+
+    @tool(
+        name="confirm_stock_deduction",
+        description=(
+            "Atomically finalize stock deduction for a confirmed order with a "
+            "PAID_SIMULATED payment. Deducts reserved stock, records stock movement, "
+            "consumes reservations, and transitions the order to paid."
+        ),
+        input_schema=ConfirmStockDeductionInput,
+        output_schema=ConfirmStockDeductionOutput,
+        annotations=ToolAnnotations(
+            destructive_hint=False,
+            idempotent_hint=False,
+            read_only_hint=False,
+            open_world_hint=False,
+        ),
+    )
+    async def confirm_stock_deduction(
+        self, input: ConfirmStockDeductionInput, context: ExecutionContext
+    ) -> dict:
+        context.logger.info(
+            f"Finalizing stock deduction for order {input.order_id} "
+            f"and payment {input.payment_id}"
+        )
+        result = await asyncio.to_thread(
+            lambda: self.finalization.confirm_stock_deduction(
+                order_id=input.order_id,
+                payment_id=input.payment_id,
+                actor_type="mcp",
+                actor_id="inventory_tools",
+            )
+        )
+        return result.model_dump(mode="json")

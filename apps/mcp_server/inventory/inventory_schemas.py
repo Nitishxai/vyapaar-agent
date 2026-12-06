@@ -128,3 +128,28 @@ class ProductListOutput(BaseModel):
 class DeleteProductOutput(BaseModel):
     deleted: bool
     product_id: int
+
+
+class ConfirmStockDeductionInput(InventoryInput):
+    order_id: int = Field(strict=True, gt=0, description="Order ID to finalize")
+    payment_id: int = Field(strict=True, gt=0, description="Simulated payment ID")
+
+
+class StockMovementOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    movement_id: int = Field(strict=True, gt=0)
+    product_id: int = Field(strict=True, gt=0)
+    quantity_deducted: int = Field(strict=True, gt=0)
+    remaining_stock: int = Field(strict=True, ge=0)
+
+
+class ConfirmStockDeductionOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    order_id: int = Field(strict=True, gt=0)
+    payment_id: int = Field(strict=True, gt=0)
+    order_status: Literal["paid"]
+    payment_status: Literal["PAID_SIMULATED"]
+    movements: list[StockMovementOutput]
+    finalized_at: str

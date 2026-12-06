@@ -2,13 +2,23 @@ from nitrostack import module
 
 from apps.mcp_server.inventory.inventory_repository import ProductRepository
 from apps.mcp_server.inventory.inventory_tools import InventoryTools
+from apps.mcp_server.inventory.stock_finalization_repository import (
+    StockFinalizationRepository,
+)
+from apps.mcp_server.inventory.stock_finalization_service import (
+    StockFinalizationService,
+)
 
 
 @module(
     name="inventory",
     controllers=[InventoryTools],
-    providers=[ProductRepository],
-    exports=[ProductRepository],
+    providers=[
+        ProductRepository,
+        StockFinalizationRepository,
+        StockFinalizationService,
+    ],
+    exports=[ProductRepository, StockFinalizationService],
 )
 class InventoryModule:
     pass
