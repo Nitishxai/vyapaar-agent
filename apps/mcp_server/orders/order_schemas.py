@@ -3,6 +3,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+OrderUnit = Literal["kg", "g", "litre", "ml", "piece", "pack"]
+
 
 class OrderInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -37,6 +39,12 @@ class OrderItemDraft(BaseModel):
             "Verbatim quantity word or number in the same order clause as the product"
         ),
     )
+    unit_text: str | None = Field(
+        max_length=32,
+        description=(
+            "Verbatim explicitly stated unit, or null when the customer stated none"
+        ),
+    )
 
 
 class OrderDraft(BaseModel):
@@ -52,6 +60,14 @@ class ParsedOrderItem(BaseModel):
     quantity: int = Field(strict=True, gt=0)
     product_evidence: str = Field(min_length=1, max_length=200)
     quantity_evidence: str = Field(min_length=1, max_length=40)
+    unit: OrderUnit | None
+    unit_evidence: str | None = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def require_unit_evidence_consistency(self) -> Self:
+        if (self.unit is None) != (self.unit_evidence is None):
+            raise ValueError("unit and unit_evidence must both be present or null")
+        return self
 
 
 class OrderParseOutput(BaseModel):

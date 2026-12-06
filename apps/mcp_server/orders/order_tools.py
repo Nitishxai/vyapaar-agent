@@ -15,8 +15,8 @@ class OrderTools:
     @tool(
         name="parse_customer_order",
         description=(
-            "Extract explicitly stated products and quantities from a customer "
-            "order in Hindi, Hinglish, or English. Uses local Ollama only."
+            "Extract explicitly stated products, quantities, and supported units "
+            "from a customer order in Hindi, Hinglish, or English. Uses local Ollama only."
         ),
         input_schema=OrderInput,
         output_schema=OrderParseOutput,

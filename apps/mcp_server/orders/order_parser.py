@@ -13,6 +13,7 @@ from apps.mcp_server.orders.order_schemas import (
     OrderDraft,
     OrderParseOutput,
     OrderInput,
+    OrderUnit,
     ParsedOrderItem,
     parse_explicit_quantity,
 )
@@ -20,26 +21,48 @@ from apps.mcp_server.orders.order_schemas import (
 OLLAMA_MODEL = "llama3.2:3b"
 OLLAMA_API_URL = "http://127.0.0.1:11434/api/chat"
 CLARIFICATION_MESSAGE = (
-    "I couldn't safely verify every product and quantity in that order. "
+    "I couldn't safely verify every product, quantity, and unit in that order. "
     "Please clarify the missing or ambiguous details."
 )
+TOKEN_EDGE_PUNCTUATION = ".,!?;:()[]{}\"'।॥"
 SYSTEM_PROMPT = """Copy line items from the order into the provided JSON schema.
 A product and quantity must both appear explicitly in the same order clause.
-Copy product_text and quantity_text exactly. quantity_text must be only the
-number word or digits, not a unit. Never reuse a quantity across clauses or
-infer a product or quantity. In Hinglish, "de do" means "give"; it is not the
-number "do". If any requested item lacks a quantity in its own clause, return
-{"items":[]}.
+Copy product_text, quantity_text, and any unit_text exactly. quantity_text must
+be only the number word or digits, not a unit. unit_text must be the exact
+stated unit or null when none was stated. The only supported units are kg, g,
+litre, ml, piece, and pack; ordinary plurals of litre, piece, and pack are
+allowed. Never infer a product, quantity, or unit, convert quantities or units,
+or reuse evidence across products. In Hinglish, "de do" means "give"; it is
+not the number "do". If any requested product or quantity is missing, or any
+unit is unsupported or ambiguous, return {"items":[]}.
 
 Examples:
 Order: Add 2 packs of tea and 3 coffee.
-JSON: {"items":[{"product_text":"tea","quantity_text":"2"},{"product_text":"coffee","quantity_text":"3"}]}
+JSON: {"items":[{"product_text":"tea","quantity_text":"2","unit_text":"packs"},{"product_text":"coffee","quantity_text":"3","unit_text":null}]}
+Order: 2 kg chawal aur 1 Maggi
+JSON: {"items":[{"product_text":"chawal","quantity_text":"2","unit_text":"kg"},{"product_text":"Maggi","quantity_text":"1","unit_text":null}]}
 Order: मुझे दो चाय और 3 कॉफी चाहिए
-JSON: {"items":[{"product_text":"चाय","quantity_text":"दो"},{"product_text":"कॉफी","quantity_text":"3"}]}
+JSON: {"items":[{"product_text":"चाय","quantity_text":"दो","unit_text":null},{"product_text":"कॉफी","quantity_text":"3","unit_text":null}]}
 Order: Mujhe do chai aur 3 coffee chahiye
-JSON: {"items":[{"product_text":"chai","quantity_text":"do"},{"product_text":"coffee","quantity_text":"3"}]}
+JSON: {"items":[{"product_text":"chai","quantity_text":"do","unit_text":null},{"product_text":"coffee","quantity_text":"3","unit_text":null}]}
 Order: Bhai 2 Maggi aur Parle-G de do.
 JSON: {"items":[]}"""
+
+UNIT_FORMS: dict[str, OrderUnit] = {
+    "kg": "kg",
+    "g": "g",
+    "litre": "litre",
+    "litres": "litre",
+    "ml": "ml",
+    "piece": "piece",
+    "pieces": "piece",
+    "pack": "pack",
+    "packs": "pack",
+}
+UNIT_PATTERN = re.compile(
+    r"(?<!\w)(?:litres|pieces|packs|litre|piece|pack|kg|ml|g)(?!\w)",
+    re.IGNORECASE | re.UNICODE,
+)
 
 
 class OrderParserUnavailableError(RuntimeError):
@@ -90,6 +113,279 @@ def _order_clauses(text: str) -> list[tuple[int, int]]:
 
 def _span_distance(left: tuple[int, int], right: tuple[int, int]) -> int:
     return max(0, left[0] - right[1], right[0] - left[1])
+
+
+def _normalize_unit(unit_text: str) -> OrderUnit | None:
+    return UNIT_FORMS.get(unit_text.strip().casefold())
+
+
+def _unit_association_candidates(
+    text: str,
+    product_text: str,
+    quantity_span: tuple[int, int],
+    other_products: list[str],
+) -> list[tuple[int, int]]:
+    candidates: dict[tuple[int, int], int] = {}
+
+    for clause_start, clause_end in _order_clauses(text):
+        if not (
+            clause_start <= quantity_span[0]
+            and quantity_span[1] <= clause_end
+        ):
+            continue
+
+        clause = text[clause_start:clause_end]
+        product_spans = _phrase_spans(clause, product_text)
+        if not product_spans:
+            continue
+        other_spans = [
+            span
+            for other_product in other_products
+            if other_product.casefold() != product_text.casefold()
+            for span in _phrase_spans(clause, other_product)
+        ]
+        local_quantity_span = (
+            quantity_span[0] - clause_start,
+            quantity_span[1] - clause_start,
+        )
+
+        for match in UNIT_PATTERN.finditer(clause):
+            local_unit_span = (match.start(), match.end())
+            if _span_distance(local_unit_span, local_quantity_span) == 0:
+                continue
+            global_unit_span = (
+                clause_start + match.start(),
+                clause_start + match.end(),
+            )
+
+            for product_span in product_spans:
+                if _span_distance(local_unit_span, product_span) == 0:
+                    continue
+                product_distance = _span_distance(local_unit_span, product_span)
+                if other_spans and any(
+                    _span_distance(local_unit_span, other_span) <= product_distance
+                    for other_span in other_spans
+                ):
+                    continue
+                score = product_distance + _span_distance(
+                    global_unit_span, quantity_span
+                )
+                previous_score = candidates.get(global_unit_span)
+                if previous_score is None or score < previous_score:
+                    candidates[global_unit_span] = score
+
+    return sorted(candidates, key=lambda span: (candidates[span], span))
+
+
+def _associated_unit_span(
+    text: str,
+    product_text: str,
+    quantity_span: tuple[int, int],
+    unit_text: str,
+    other_products: list[str],
+) -> tuple[int, int] | None:
+    if _normalize_unit(unit_text) is None:
+        return None
+
+    candidates = _unit_association_candidates(
+        text, product_text, quantity_span, other_products
+    )
+    if len(candidates) != 1:
+        return None
+
+    span = candidates[0]
+    evidence = text[span[0] : span[1]]
+    if evidence.casefold() != unit_text.strip().casefold():
+        return None
+    return span
+
+
+def _associated_product_span(
+    text: str,
+    product_text: str,
+    quantity_span: tuple[int, int],
+    other_products: list[str],
+) -> tuple[int, int] | None:
+    associations: list[tuple[int, int, int]] = []
+
+    for clause_start, clause_end in _order_clauses(text):
+        if not (
+            clause_start <= quantity_span[0]
+            and quantity_span[1] <= clause_end
+        ):
+            continue
+
+        clause = text[clause_start:clause_end]
+        product_spans = _phrase_spans(clause, product_text)
+        if not product_spans:
+            continue
+        other_spans = [
+            span
+            for other_product in other_products
+            if other_product.casefold() != product_text.casefold()
+            for span in _phrase_spans(clause, other_product)
+        ]
+        local_quantity_span = (
+            quantity_span[0] - clause_start,
+            quantity_span[1] - clause_start,
+        )
+
+        for product_span in product_spans:
+            distance = _span_distance(product_span, local_quantity_span)
+            if other_spans and any(
+                _span_distance(product_span, other_span) <= distance
+                for other_span in other_spans
+            ):
+                continue
+            associations.append(
+                (
+                    distance,
+                    clause_start + product_span[0],
+                    clause_start + product_span[1],
+                )
+            )
+
+    if not associations:
+        return None
+
+    associations.sort()
+    if len(associations) > 1 and associations[0][0] == associations[1][0]:
+        return None
+    return associations[0][1], associations[0][2]
+
+
+def _has_unrecognized_unit_evidence(
+    text: str,
+    quantity_span: tuple[int, int],
+    product_span: tuple[int, int],
+) -> bool:
+    allowed_connectors = {"a", "an", "of", "the"}
+    allowed_context_tokens = {
+        "add",
+        "please",
+        "thanks",
+        "thank",
+        "send",
+        "give",
+        "order",
+        "want",
+        "need",
+        "mujhe",
+        "bhai",
+        "kindly",
+        "in",
+        "per",
+        "de",
+        "do",
+        "bhej",
+        "bhejna",
+        "chahiye",
+        "चाहिए",
+        "चाहिये",
+        "दे",
+        "दो",
+        "मुझे",
+        "भाई",
+        "कृपया",
+    }
+
+    for clause_start, clause_end in _order_clauses(text):
+        if not (
+            clause_start <= quantity_span[0]
+            and quantity_span[1] <= clause_end
+            and clause_start <= product_span[0]
+            and product_span[1] <= clause_end
+        ):
+            continue
+
+        clause = text[clause_start:clause_end]
+        local_quantity_span = (
+            quantity_span[0] - clause_start,
+            quantity_span[1] - clause_start,
+        )
+        local_product_span = (
+            product_span[0] - clause_start,
+            product_span[1] - clause_start,
+        )
+
+        prefix_tokens = clause[: local_product_span[0]].split()
+        if prefix_tokens:
+            preceding_token = prefix_tokens[-1].strip(TOKEN_EDGE_PUNCTUATION).casefold()
+            preceding_span_start = clause.rfind(prefix_tokens[-1])
+            preceding_span_end = preceding_span_start + len(prefix_tokens[-1])
+            overlaps_quantity = (
+                preceding_span_start < local_quantity_span[1]
+                and local_quantity_span[0] < preceding_span_end
+            )
+            if (
+                preceding_token
+                and not overlaps_quantity
+                and preceding_token not in allowed_context_tokens
+                and preceding_token not in allowed_connectors
+                and _normalize_unit(preceding_token) is None
+            ):
+                return True
+
+        gap_start = min(local_quantity_span[1], local_product_span[1])
+        gap_end = max(local_quantity_span[0], local_product_span[0])
+        for raw_token in clause[gap_start:gap_end].split():
+            token = raw_token.strip(TOKEN_EDGE_PUNCTUATION).casefold()
+            if (
+                token
+                and token not in allowed_connectors
+                and _normalize_unit(token) is None
+            ):
+                return True
+
+        suffix_start = max(local_quantity_span[1], local_product_span[1])
+        for raw_token in clause[suffix_start:].split():
+            token = raw_token.strip(TOKEN_EDGE_PUNCTUATION).casefold()
+            if (
+                token
+                and token not in allowed_context_tokens
+                and token not in allowed_connectors
+                and _normalize_unit(token) is None
+            ):
+                return True
+    return False
+
+
+def _is_imperative_de_do(clause: str, quantity_span: tuple[int, int]) -> bool:
+    token = clause[quantity_span[0] : quantity_span[1]].casefold()
+    if token not in {"do", "दो"}:
+        return False
+    before_quantity = clause[: quantity_span[0]].rstrip()
+    return re.search(r"(?:\bde|दे)$", before_quantity, re.IGNORECASE) is not None
+
+
+def _has_unmatched_explicit_quantity(
+    text: str,
+    used_quantity_spans: set[tuple[int, int]],
+) -> bool:
+    token_pattern = re.compile(
+        r"\d+(?:,\d{3})*|[^\s\d,;،؛.!?;:()\"'।॥]+",
+        re.UNICODE,
+    )
+
+    for clause_start, clause_end in _order_clauses(text):
+        clause = text[clause_start:clause_end]
+        matched_in_clause = [
+            span
+            for span in used_quantity_spans
+            if clause_start <= span[0] and span[1] <= clause_end
+        ]
+        for match in token_pattern.finditer(clause):
+            token = match.group().strip(TOKEN_EDGE_PUNCTUATION)
+            if parse_explicit_quantity(token) is None:
+                continue
+            span = (clause_start + match.start(), clause_start + match.end())
+            if span in used_quantity_spans or _is_imperative_de_do(clause, match.span()):
+                continue
+            is_numeric = re.fullmatch(r"\d+(?:,\d{3})*", token) is not None
+            if matched_in_clause and not is_numeric:
+                continue
+            return True
+    return False
 
 
 def _associated_quantity_span(
@@ -204,6 +500,7 @@ class OllamaOrderParser:
 
         parsed_items: list[ParsedOrderItem] = []
         used_quantity_spans: set[tuple[int, int]] = set()
+        used_unit_spans: set[tuple[int, int]] = set()
         all_products = [item.product_text for item in draft.items]
         for item in draft.items:
             quantity = parse_explicit_quantity(item.quantity_text)
@@ -221,16 +518,71 @@ class OllamaOrderParser:
                 or quantity_span in used_quantity_spans
             ):
                 return _needs_clarification()
+
+            product_span = _associated_product_span(
+                order.order_text,
+                item.product_text,
+                quantity_span,
+                all_products,
+            )
+            if product_span is None or _has_unrecognized_unit_evidence(
+                order.order_text, quantity_span, product_span
+            ):
+                return _needs_clarification()
+
+            if item.unit_text is None:
+                unit_candidates = _unit_association_candidates(
+                    order.order_text,
+                    item.product_text,
+                    quantity_span,
+                    all_products,
+                )
+                if unit_candidates:
+                    return _needs_clarification()
+                unit = None
+                unit_evidence = None
+                unit_span = None
+            else:
+                unit = _normalize_unit(item.unit_text)
+                unit_span = (
+                    _associated_unit_span(
+                        order.order_text,
+                        item.product_text,
+                        quantity_span,
+                        item.unit_text,
+                        all_products,
+                    )
+                    if unit is not None
+                    else None
+                )
+                if unit_span is None:
+                    return _needs_clarification()
+                unit_evidence = order.order_text[unit_span[0] : unit_span[1]]
+
+            if unit_span is not None and unit_span in used_unit_spans:
+                return _needs_clarification()
             used_quantity_spans.add(quantity_span)
+            if unit_span is not None:
+                used_unit_spans.add(unit_span)
             parsed_items.append(
                 ParsedOrderItem(
                     product_name=item.product_text.strip(),
                     quantity=quantity,
-                    product_evidence=item.product_text,
-                    quantity_evidence=item.quantity_text,
+                    product_evidence=order.order_text[
+                        product_span[0] : product_span[1]
+                    ],
+                    quantity_evidence=order.order_text[
+                        quantity_span[0] : quantity_span[1]
+                    ],
+                    unit=unit,
+                    unit_evidence=unit_evidence,
                 )
             )
 
+        if _has_unmatched_explicit_quantity(
+            order.order_text, used_quantity_spans
+        ):
+            return _needs_clarification()
         if not parsed_items:
             return _needs_clarification()
 

@@ -50,35 +50,65 @@ def install_model_response(monkeypatch, content: str) -> list[dict[str, object]]
 
 
 @pytest.mark.parametrize(
-    ("order_text", "draft", "product_name", "quantity"),
+    ("order_text", "draft", "product_name", "quantity", "unit", "unit_evidence"),
     [
         (
             "Please add 2 packs of tea.",
-            {"items": [{"product_text": "tea", "quantity_text": "2"}]},
+            {
+                "items": [
+                    {
+                        "product_text": "tea",
+                        "quantity_text": "2",
+                        "unit_text": "packs",
+                    }
+                ]
+            },
             "tea",
             2,
+            "pack",
+            "packs",
         ),
         (
             "मुझे दो चाय चाहिए",
-            {"items": [{"product_text": "चाय", "quantity_text": "दो"}]},
+            {
+                "items": [
+                    {
+                        "product_text": "चाय",
+                        "quantity_text": "दो",
+                        "unit_text": None,
+                    }
+                ]
+            },
             "चाय",
             2,
+            None,
+            None,
         ),
         (
             "Mujhe do chai aur 3 coffee chahiye",
             {
                 "items": [
-                    {"product_text": "chai", "quantity_text": "do"},
-                    {"product_text": "coffee", "quantity_text": "3"},
+                    {
+                        "product_text": "chai",
+                        "quantity_text": "do",
+                        "unit_text": None,
+                    },
+                    {
+                        "product_text": "coffee",
+                        "quantity_text": "3",
+                        "unit_text": None,
+                    },
                 ]
             },
             "chai",
             2,
+            None,
+            None,
         ),
     ],
 )
 def test_parses_explicit_english_hindi_and_hinglish_items(
-    monkeypatch, order_text, draft, product_name, quantity
+    monkeypatch, order_text, draft, product_name, quantity, unit, unit_evidence
 ) -> None:
     requests = install_model_response(
         monkeypatch, json.dumps(draft, ensure_ascii=False)
@@ -90,6 +120,8 @@ def test_parses_explicit_english_hindi_and_hinglish_items(
     assert result.items[0].quantity == quantity
     assert result.items[0].product_evidence in order_text
     assert result.items[0].quantity_evidence in order_text
+    assert result.items[0].unit == unit
+    assert result.items[0].unit_evidence == unit_evidence
     assert requests[0]["url"] == OLLAMA_API_URL
     request_body = requests[0]["body"]
     assert request_body["model"] == OLLAMA_MODEL
@@ -98,20 +130,271 @@ def test_parses_explicit_english_hindi_and_hinglish_items(
     assert request_body["format"]["additionalProperties"] is False
 
 
+def test_parses_t01_unit_and_does_not_invent_missing_unit(monkeypatch) -> None:
+    order_text = "2 kg chawal aur 1 Maggi"
+    draft = {
+        "items": [
+            {"product_text": "chawal", "quantity_text": "2", "unit_text": "kg"},
+            {"product_text": "Maggi", "quantity_text": "1", "unit_text": None},
+        ]
+    }
+    install_model_response(monkeypatch, json.dumps(draft))
+
+    result = OllamaOrderParser().parse(OrderInput(order_text=order_text))
+
+    assert result.status == "parsed"
+    assert [item.model_dump(mode="json") for item in result.items] == [
+        {
+            "product_name": "chawal",
+            "quantity": 2,
+            "product_evidence": "chawal",
+            "quantity_evidence": "2",
+            "unit": "kg",
+            "unit_evidence": "kg",
+        },
+        {
+            "product_name": "Maggi",
+            "quantity": 1,
+            "product_evidence": "Maggi",
+            "quantity_evidence": "1",
+            "unit": None,
+            "unit_evidence": None,
+        },
+    ]
+
+
+def test_accepts_a_valid_unitless_product(monkeypatch) -> None:
+    draft = {
+        "items": [
+            {"product_text": "eggs", "quantity_text": "2", "unit_text": None}
+        ]
+    }
+    install_model_response(monkeypatch, json.dumps(draft))
+
+    result = OllamaOrderParser().parse(OrderInput(order_text="Add 2 eggs."))
+
+    assert result.status == "parsed"
+    assert result.items[0].product_name == "eggs"
+    assert result.items[0].unit is None
+    assert result.items[0].unit_evidence is None
+
+
+def test_rejects_unsupported_unit_after_product_when_model_omits_it(
+    monkeypatch,
+) -> None:
+    draft = {
+        "items": [
+            {"product_text": "eggs", "quantity_text": "2", "unit_text": None}
+        ]
+    }
+    install_model_response(monkeypatch, json.dumps(draft))
+
+    result = OllamaOrderParser().parse(
+        OrderInput(order_text="Add 2 eggs dozen.")
+    )
+
+    assert result.status == "needs_clarification"
+    assert result.items == []
+
+
+def test_rejects_model_omission_of_explicit_multi_product_clause(monkeypatch) -> None:
+    draft = {
+        "items": [
+            {"product_text": "tea", "quantity_text": "2", "unit_text": None}
+        ]
+    }
+    install_model_response(monkeypatch, json.dumps(draft))
+
+    result = OllamaOrderParser().parse(
+        OrderInput(order_text="Add 2 tea and 3 coffee.")
+    )
+
+    assert result.status == "needs_clarification"
+    assert result.items == []
+
+
+def test_accepts_all_items_in_unitless_multi_product_order(monkeypatch) -> None:
+    draft = {
+        "items": [
+            {"product_text": "tea", "quantity_text": "2", "unit_text": None},
+            {"product_text": "coffee", "quantity_text": "3", "unit_text": None},
+        ]
+    }
+    install_model_response(monkeypatch, json.dumps(draft))
+
+    result = OllamaOrderParser().parse(
+        OrderInput(order_text="Add 2 tea and 3 coffee.")
+    )
+
+    assert result.status == "parsed"
+    assert [(item.product_name, item.quantity) for item in result.items] == [
+        ("tea", 2),
+        ("coffee", 3),
+    ]
+    assert all(item.unit is None for item in result.items)
+
+
+def test_rejects_omitted_hindi_quantity_clause(monkeypatch) -> None:
+    draft = {
+        "items": [
+            {"product_text": "chai", "quantity_text": "do", "unit_text": None}
+        ]
+    }
+    install_model_response(monkeypatch, json.dumps(draft))
+
+    result = OllamaOrderParser().parse(
+        OrderInput(order_text="Mujhe do chai aur teen coffee chahiye.")
+    )
+
+    assert result.status == "needs_clarification"
+    assert result.items == []
+
+
+@pytest.mark.parametrize(
+    ("order_text", "draft", "unit", "unit_evidence"),
+    [
+        (
+            "Add 2 kg rice.",
+            {
+                "items": [
+                    {
+                        "product_text": "rice",
+                        "quantity_text": "2",
+                        "unit_text": "kg",
+                    }
+                ]
+            },
+            "kg",
+            "kg",
+        ),
+        (
+            "Add 2 rice kg.",
+            {
+                "items": [
+                    {
+                        "product_text": "rice",
+                        "quantity_text": "2",
+                        "unit_text": "kg",
+                    }
+                ]
+            },
+            "kg",
+            "kg",
+        ),
+        (
+            "मुझे 2 kg चावल चाहिए",
+            {
+                "items": [
+                    {
+                        "product_text": "चावल",
+                        "quantity_text": "2",
+                        "unit_text": "kg",
+                    }
+                ]
+            },
+            "kg",
+            "kg",
+        ),
+        (
+            "Bhai 1 pack Maggi de do",
+            {
+                "items": [
+                    {
+                        "product_text": "Maggi",
+                        "quantity_text": "1",
+                        "unit_text": "pack",
+                    }
+                ]
+            },
+            "pack",
+            "pack",
+        ),
+        (
+            "Add 3 pieces of soap.",
+            {
+                "items": [
+                    {
+                        "product_text": "soap",
+                        "quantity_text": "3",
+                        "unit_text": "pieces",
+                    }
+                ]
+            },
+            "piece",
+            "pieces",
+        ),
+    ],
+)
+def test_parses_only_frozen_units_in_english_hindi_and_hinglish(
+    monkeypatch, order_text, draft, unit, unit_evidence
+) -> None:
+    install_model_response(monkeypatch, json.dumps(draft, ensure_ascii=False))
+
+    result = OllamaOrderParser().parse(OrderInput(order_text=order_text))
+
+    assert result.status == "parsed"
+    assert result.items[0].unit == unit
+    assert result.items[0].unit_evidence == unit_evidence
+    assert result.items[0].unit_evidence in order_text
+
+
+def test_preserves_exact_product_quantity_and_unit_evidence(monkeypatch) -> None:
+    order_text = "Add 2 KG Tea."
+    draft = {
+        "items": [
+            {"product_text": "tea", "quantity_text": "2", "unit_text": "KG"}
+        ]
+    }
+    install_model_response(monkeypatch, json.dumps(draft))
+
+    result = OllamaOrderParser().parse(OrderInput(order_text=order_text))
+
+    assert result.status == "parsed"
+    item = result.items[0]
+    assert item.product_evidence == "Tea"
+    assert item.quantity_evidence == "2"
+    assert item.unit == "kg"
+    assert item.unit_evidence == "KG"
+
+
 @pytest.mark.parametrize(
     ("order_text", "draft"),
     [
         (
             "Please send two items.",
-            {"items": [{"product_text": "tea", "quantity_text": "two"}]},
+            {
+                "items": [
+                    {
+                        "product_text": "tea",
+                        "quantity_text": "two",
+                        "unit_text": None,
+                    }
+                ]
+            },
         ),
         (
             "Please send tea.",
-            {"items": [{"product_text": "tea", "quantity_text": "two"}]},
+            {
+                "items": [
+                    {
+                        "product_text": "tea",
+                        "quantity_text": "two",
+                        "unit_text": None,
+                    }
+                ]
+            },
         ),
         (
             "Please send 2 tea.",
-            {"items": [{"product_text": "tea", "quantity_text": "a couple"}]},
+            {
+                "items": [
+                    {
+                        "product_text": "tea",
+                        "quantity_text": "a couple",
+                        "unit_text": None,
+                    }
+                ]
+            },
         ),
         ("Please send 2 tea.", {"items": []}),
     ],
@@ -133,8 +416,16 @@ def test_does_not_emit_invented_or_ambiguous_order_details(
             "Bhai 2 Maggi aur Parle-G de do.",
             {
                 "items": [
-                    {"product_text": "Maggi", "quantity_text": "2"},
-                    {"product_text": "Parle-G", "quantity_text": "do"},
+                    {
+                        "product_text": "Maggi",
+                        "quantity_text": "2",
+                        "unit_text": None,
+                    },
+                    {
+                        "product_text": "Parle-G",
+                        "quantity_text": "do",
+                        "unit_text": None,
+                    },
                 ]
             },
         ),
@@ -142,8 +433,16 @@ def test_does_not_emit_invented_or_ambiguous_order_details(
             "भाई 2 मैगी और पारले-जी दे दो",
             {
                 "items": [
-                    {"product_text": "मैगी", "quantity_text": "2"},
-                    {"product_text": "पारले-जी", "quantity_text": "दो"},
+                    {
+                        "product_text": "मैगी",
+                        "quantity_text": "2",
+                        "unit_text": None,
+                    },
+                    {
+                        "product_text": "पारले-जी",
+                        "quantity_text": "दो",
+                        "unit_text": None,
+                    },
                 ]
             },
         ),
@@ -151,8 +450,12 @@ def test_does_not_emit_invented_or_ambiguous_order_details(
             "Please add 2 tea and coffee.",
             {
                 "items": [
-                    {"product_text": "tea", "quantity_text": "2"},
-                    {"product_text": "coffee", "quantity_text": "2"},
+                    {"product_text": "tea", "quantity_text": "2", "unit_text": None},
+                    {
+                        "product_text": "coffee",
+                        "quantity_text": "2",
+                        "unit_text": None,
+                    },
                 ]
             },
         ),
@@ -181,10 +484,141 @@ def test_keeps_numeric_quantity_associated_with_nearest_product() -> None:
 
 
 @pytest.mark.parametrize(
+    ("order_text", "draft"),
+    [
+        (
+            "Add 2 dozen eggs.",
+            {
+                "items": [
+                    {
+                        "product_text": "eggs",
+                        "quantity_text": "2",
+                        "unit_text": "dozen",
+                    }
+                ]
+            },
+        ),
+        (
+            "Add 2 oz almonds.",
+            {
+                "items": [
+                    {
+                        "product_text": "almonds",
+                        "quantity_text": "2",
+                        "unit_text": "oz",
+                    }
+                ]
+            },
+        ),
+        (
+            "Add 2 kg g rice.",
+            {
+                "items": [
+                    {
+                        "product_text": "rice",
+                        "quantity_text": "2",
+                        "unit_text": "kg",
+                    }
+                ]
+            },
+        ),
+        (
+            "Add 2 dozen eggs.",
+            {
+                "items": [
+                    {
+                        "product_text": "eggs",
+                        "quantity_text": "2",
+                        "unit_text": None,
+                    }
+                ]
+            },
+        ),
+    ],
+)
+def test_rejects_unsupported_or_ambiguous_units(monkeypatch, order_text, draft) -> None:
+    install_model_response(monkeypatch, json.dumps(draft))
+
+    result = OllamaOrderParser().parse(OrderInput(order_text=order_text))
+
+    assert result.status == "needs_clarification"
+    assert result.items == []
+
+
+@pytest.mark.parametrize(
+    ("order_text", "draft"),
+    [
+        (
+            "Add 2 tea.",
+            {
+                "items": [
+                    {
+                        "product_text": "tea",
+                        "quantity_text": "2",
+                        "unit_text": "pack",
+                    }
+                ]
+            },
+        ),
+        (
+            "Add 2 kg rice.",
+            {
+                "items": [
+                    {
+                        "product_text": "rice",
+                        "quantity_text": "2",
+                        "unit_text": None,
+                    }
+                ]
+            },
+        ),
+        (
+            "Add 2 kg rice.",
+            {
+                "items": [
+                    {
+                        "product_text": "rice",
+                        "quantity_text": "2000",
+                        "unit_text": "g",
+                    }
+                ]
+            },
+        ),
+        (
+            "Add 2 kg rice and 1 pack soap.",
+            {
+                "items": [
+                    {
+                        "product_text": "rice",
+                        "quantity_text": "2",
+                        "unit_text": "pack",
+                    },
+                    {
+                        "product_text": "soap",
+                        "quantity_text": "1",
+                        "unit_text": "kg",
+                    },
+                ]
+            },
+        ),
+    ],
+)
+def test_rejects_invented_missing_converted_or_misassociated_units(
+    monkeypatch, order_text, draft
+) -> None:
+    install_model_response(monkeypatch, json.dumps(draft))
+
+    result = OllamaOrderParser().parse(OrderInput(order_text=order_text))
+
+    assert result.status == "needs_clarification"
+    assert result.items == []
+
+
+@pytest.mark.parametrize(
     "content",
     [
         "not json",
-        '{"items":[{"product_text":"tea","quantity_text":"2","quantity":2}]}',
+        '{"items":[{"product_text":"tea","quantity_text":"2","unit_text":null,"quantity":2}]}',
     ],
 )
 def test_malformed_model_responses_return_safe_clarification(
@@ -242,6 +676,8 @@ def test_order_schemas_reject_blank_text_and_partial_output() -> None:
                 "quantity": 2,
                 "product_evidence": "tea",
                 "quantity_evidence": "2",
+                "unit": None,
+                "unit_evidence": None,
             }],
             message="clarify",
         )

@@ -13,7 +13,7 @@ schema.
 | `update_product` | `product_id` and one or more product fields | Product | Write |
 | `delete_product` | `product_id`, `confirmation: "DELETE"` | `{deleted, product_id}` | Destructive write |
 | `get_server_info` | Empty object | Server/runtime information | Read-only |
-| `parse_customer_order` | `order_text` | Explicitly evidenced item names and quantities, or clarification | Read-only |
+| `parse_customer_order` | `order_text` | Explicitly evidenced item names, quantities and supported units, or clarification | Read-only |
 
 Product fields are `product_id`, `name`, `sku`, `unit_price`,
 `stock_quantity`, `low_stock_threshold`, `is_low_stock`, `created_at`, and
@@ -29,8 +29,14 @@ Database constraint violations are not silently ignored.
 
 `parse_customer_order` is served by the Orders module and calls only the local
 Ollama endpoint at `127.0.0.1:11434` using `llama3.2:3b`. It does not write to
-the inventory database. Each returned product phrase and quantity phrase must
-be present in the input text, and quantities must be explicit numeric values or
-supported English, Hindi, or Hinglish number words. Malformed or ambiguous
-model output returns `needs_clarification` with no partial items. The tool
-returns an error when local Ollama cannot be reached.
+the inventory database. Each returned product phrase, quantity phrase and
+stated unit phrase must be present in the input text and associated with the
+same item. Quantities must be explicit numeric values or supported English,
+Hindi, or Hinglish number words. Supported units are `kg`, `g`, `litre`, `ml`,
+`piece`, and `pack`; regular English plurals of `litre`, `piece`, and `pack`
+normalize to their canonical unit while preserving original evidence. A unit
+is `null` when none was stated. Unsupported, missing-from-evidence, or
+ambiguous units return `needs_clarification`; units and quantities are never
+converted. Malformed or ambiguous model output returns
+`needs_clarification` with no partial items. The tool returns an error when
+local Ollama cannot be reached.

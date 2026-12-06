@@ -20,8 +20,21 @@ class OllamaStubHandler(BaseHTTPRequestHandler):
         content = json.dumps(
             {
                 "items": [
-                    {"product_text": "चाय", "quantity_text": "दो"},
-                    {"product_text": "कॉफी", "quantity_text": "3"},
+                    {
+                        "product_text": "चाय",
+                        "quantity_text": "दो",
+                        "unit_text": "kg",
+                    },
+                    {
+                        "product_text": "कॉफी",
+                        "quantity_text": "3",
+                        "unit_text": "piece",
+                    },
+                    {
+                        "product_text": "Maggi",
+                        "quantity_text": "1",
+                        "unit_text": None,
+                    },
                 ]
             },
             ensure_ascii=False,
@@ -68,7 +81,11 @@ async def test_order_parser_mcp_tool_uses_local_ollama_and_preserves_inventory(
         ) as harness:
             result = await harness.call_tool(
                 "parse_customer_order",
-                {"order_text": "मुझे दो चाय और 3 कॉफी चाहिए"},
+                {
+                    "order_text": (
+                        "मुझे दो kg चाय और 3 piece कॉफी और 1 Maggi चाहिए"
+                    )
+                },
             )
 
             assert result["status"] == "parsed"
@@ -78,12 +95,24 @@ async def test_order_parser_mcp_tool_uses_local_ollama_and_preserves_inventory(
                     "quantity": 2,
                     "product_evidence": "चाय",
                     "quantity_evidence": "दो",
+                    "unit": "kg",
+                    "unit_evidence": "kg",
                 },
                 {
                     "product_name": "कॉफी",
                     "quantity": 3,
                     "product_evidence": "कॉफी",
                     "quantity_evidence": "3",
+                    "unit": "piece",
+                    "unit_evidence": "piece",
+                },
+                {
+                    "product_name": "Maggi",
+                    "quantity": 1,
+                    "product_evidence": "Maggi",
+                    "quantity_evidence": "1",
+                    "unit": None,
+                    "unit_evidence": None,
                 },
             ]
             assert repository.list_products() == []

@@ -47,10 +47,15 @@ inventory database.
 
 A parsed response has `status: "parsed"` and item entries containing
 `product_name`, positive integer `quantity`, `product_evidence`, and
-`quantity_evidence`. Both evidence strings are copied from the original text.
-Arabic-digit quantities and supported number words through twenty are
-normalized deterministically. If any product or quantity is absent, ambiguous,
-unsupported, or not verbatim in the input, the response has
+`quantity_evidence`, `unit`, and `unit_evidence`. Product, quantity, and unit
+evidence are copied verbatim from the original text. `unit` is one of `kg`,
+`g`, `litre`, `ml`, `piece`, or `pack`, or `null` when the customer stated no
+unit. The regular English plurals `litres`, `pieces`, and `packs` are preserved
+as evidence and normalized to their singular canonical unit. No unit is
+inferred, and quantities or units are not converted. Arabic-digit quantities
+and supported number words through twenty are normalized deterministically.
+If any product or quantity is absent, ambiguous, unsupported, or not verbatim
+in the input, or a stated unit is unsupported or ambiguous, the response has
 `status: "needs_clarification"` and an empty `items` list. Malformed AI output
 is handled the same way; an unavailable Ollama service is reported as an MCP
 tool error. Parsed values are suggestions to verify, not inventory records or
