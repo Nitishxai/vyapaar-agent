@@ -1,0 +1,62 @@
+name: Build NitroCloud frontend assets
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/web/index.html"
+      - "apps/web/package.json"
+      - "apps/web/package-lock.json"
+      - "apps/web/src/**"
+      - "apps/web/public/**"
+      - "apps/web/tsconfig*.json"
+      - "apps/web/vite.config.ts"
+      - "apps/web/.gitignore"
+      - ".github/workflows/build-nitrocloud-frontend.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nitrocloud-frontend-assets
+  cancel-in-progress: false
+
+jobs:
+  build-and-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Build production frontend
+        working-directory: apps/web
+        run: npm run build
+
+      - name: Commit deployable Vite assets
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f apps/web/dist
+          if git diff --cached --quiet; then
+            echo "Frontend assets are already up to date."
+            exit 0
+          fi
+          git commit -m "chore(deploy): publish built frontend assets"
+          git push origin HEAD:main
