@@ -1,7 +1,9 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { readCsrfCookie } from './authApi'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type {
+  CanonicalUnit,
   InventoryApi,
   Product,
   ProductChanges,
@@ -124,12 +126,19 @@ function createBrowserClient(requestTimeoutMs = MCP_REQUEST_TIMEOUT_MS): Promise
   const transport = new StreamableHTTPClientTransport(
     new URL('/mcp', window.location.origin),
     {
-      fetch: (input, init) => fetchWithTimeout(
-        input,
-        init,
-        globalThis.fetch,
-        requestTimeoutMs,
-      ),
+      fetch: (input, init) => {
+        const csrf = readCsrfCookie()
+        const headers = new Headers(init?.headers)
+        if (csrf && !headers.has('X-CSRF-Token')) {
+          headers.set('X-CSRF-Token', csrf)
+        }
+        return fetchWithTimeout(
+          input,
+          { ...init, headers, credentials: 'same-origin' },
+          globalThis.fetch,
+          requestTimeoutMs,
+        )
+      },
       reconnectionOptions: {
         initialReconnectionDelay: INITIAL_RETRY_DELAY_MS,
         maxReconnectionDelay: 1_000,
@@ -193,6 +202,16 @@ function invalidInventoryResponse(): never {
   )
 }
 
+const CANONICAL_UNITS = new Set<CanonicalUnit>([
+  'kg',
+  'gram',
+  'litre',
+  'ml',
+  'piece',
+  'pack',
+  'dozen',
+])
+
 function parseProduct(value: unknown): Product {
   if (!isRecord(value)) return invalidInventoryResponse()
 
@@ -201,9 +220,13 @@ function parseProduct(value: unknown): Product {
     name,
     sku,
     unit_price,
+    unit,
+    category,
+    aliases,
     stock_quantity,
     low_stock_threshold,
     is_low_stock,
+    is_active,
     created_at,
     updated_at,
   } = value
@@ -217,10 +240,14 @@ function parseProduct(value: unknown): Product {
     || typeof unit_price !== 'number'
     || !Number.isFinite(unit_price)
     || unit_price < 0
+    || (unit !== undefined && (typeof unit !== 'string' || !CANONICAL_UNITS.has(unit as CanonicalUnit)))
+    || (category !== undefined && (typeof category !== 'string' || !category.trim()))
+    || (aliases !== undefined && (!Array.isArray(aliases) || aliases.some((a) => typeof a !== 'string')))
     || !isNonNegativeSafeInteger(stock_quantity)
     || !isNonNegativeSafeInteger(low_stock_threshold)
     || typeof is_low_stock !== 'boolean'
     || is_low_stock !== (stock_quantity <= low_stock_threshold)
+    || (is_active !== undefined && typeof is_active !== 'boolean')
     || typeof created_at !== 'string'
     || !Number.isFinite(Date.parse(created_at))
     || typeof updated_at !== 'string'
@@ -234,9 +261,13 @@ function parseProduct(value: unknown): Product {
     name,
     sku,
     unit_price,
+    unit: (unit as CanonicalUnit | undefined) ?? 'piece',
+    category: category ?? 'general',
+    aliases: aliases ?? [],
     stock_quantity,
     low_stock_threshold,
     is_low_stock,
+    is_active: is_active ?? true,
     created_at,
     updated_at,
   }
@@ -443,6 +474,12 @@ export class NitroStackInventoryApi implements InventoryApi, CustomerChatApi {
     ) {
       invalidInventoryResponse()
     }
+  }
+
+  async searchItems(query: string, includeInactive = false): Promise<ProductList> {
+    return parseProductList(
+      await this.call('search_item', { query, include_inactive: includeInactive }, true),
+    )
   }
 
   async getServerInfo(): Promise<ServerInfo> {

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { X } from 'lucide-react'
 import { Modal } from './Modal'
-import type { Product, ProductInput } from '../types/inventory'
+import type { CanonicalUnit, Product, ProductInput } from '../types/inventory'
+
+const CANONICAL_UNITS: CanonicalUnit[] = ['piece', 'kg', 'gram', 'litre', 'ml', 'pack', 'dozen']
 
 interface ProductFormDialogProps {
   product?: Product
@@ -31,6 +33,10 @@ export function ProductFormDialog({
   const [threshold, setThreshold] = useState(
     product ? String(product.low_stock_threshold) : '0',
   )
+  const [unit, setUnit] = useState<CanonicalUnit>(product?.unit ?? 'piece')
+  const [category, setCategory] = useState(product?.category ?? 'general')
+  const [aliasesText, setAliasesText] = useState((product?.aliases ?? []).join(', '))
+  const [isActive, setIsActive] = useState<boolean>(product?.is_active ?? true)
   const [formError, setFormError] = useState('')
   const formErrorRef = useRef<HTMLParagraphElement>(null)
 
@@ -82,13 +88,60 @@ export function ProductFormDialog({
       setFormError('Low-stock threshold must be a non-negative whole number.')
       return
     }
+    const parsedAliases: string[] = []
+    const seenAliases = new Set<string>()
+    for (const rawAlias of aliasesText.split(',')) {
+      const cleaned = rawAlias.trim().replace(/\s+/g, ' ')
+      if (!cleaned) continue
+      if (cleaned.length > 100) {
+        setFormError('Each alias must be 100 characters or fewer.')
+        return
+      }
+      if (cleaned.includes('<') || cleaned.includes('>')) {
+        setFormError('Aliases cannot contain HTML angle brackets (< or >).')
+        return
+      }
+      const key = cleaned.toLocaleLowerCase()
+      if (!seenAliases.has(key)) {
+        seenAliases.add(key)
+        parsedAliases.push(cleaned)
+      }
+    }
+    if (parsedAliases.length > 50) {
+      setFormError('You can add at most 50 aliases per product.')
+      return
+    }
     setFormError('')
+    const normalizedCategory = category.trim().replace(/\s+/g, ' ')
+    if (!normalizedCategory) {
+      setFormError('Category cannot be blank.')
+      return
+    }
+    if (normalizedCategory.length > 60) {
+      setFormError('Category must be 60 characters or fewer.')
+      return
+    }
+    if (normalizedCategory.includes('<') || normalizedCategory.includes('>')) {
+      setFormError('Category cannot contain HTML angle brackets (< or >).')
+      return
+    }
+    const initialUnit = product?.unit ?? 'piece'
+    const initialCategory = product?.category ?? 'general'
+    const initialAliases = product?.aliases ?? []
+    const initialActive = product?.is_active ?? true
+    const aliasesChanged =
+      parsedAliases.length !== initialAliases.length ||
+      parsedAliases.some((val, idx) => val !== initialAliases[idx])
     await onSubmit({
       name: name.trim(),
       sku: normalizedSku,
       unit_price: price,
       stock_quantity: quantity,
       low_stock_threshold: lowStockThreshold,
+      ...(unit !== initialUnit ? { unit } : {}),
+      ...(normalizedCategory !== initialCategory ? { category: normalizedCategory } : {}),
+      ...(aliasesChanged ? { aliases: parsedAliases } : {}),
+      ...(product && isActive !== initialActive ? { is_active: isActive } : {}),
     })
   }
 
@@ -139,6 +192,18 @@ export function ProductFormDialog({
           />
           <span className="field-note" id="sku-help">Letters, numbers, dots, underscores, and hyphens.</span>
         </label>
+        <label>
+          Category
+          <input
+            autoComplete="off"
+            name="category"
+            maxLength={60}
+            disabled={saving}
+            value={category}
+            onChange={(event) => setCategory(event.target.value)}
+            placeholder="e.g. grains, beverages, general"
+          />
+        </label>
         <div className="form-grid">
           <label>
             Unit price (₹)
@@ -187,6 +252,46 @@ export function ProductFormDialog({
           />
           <span className="field-note">You’ll see an alert when stock reaches this quantity.</span>
         </label>
+        <div className="form-grid">
+          <label>
+            Unit
+            <select
+              name="unit"
+              disabled={saving}
+              value={unit}
+              onChange={(event) => setUnit(event.target.value as CanonicalUnit)}
+            >
+              {CANONICAL_UNITS.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Aliases (comma-separated)
+            <input
+              autoComplete="off"
+              name="aliases"
+              disabled={saving}
+              value={aliasesText}
+              onChange={(event) => setAliasesText(event.target.value)}
+              placeholder="e.g. chawal, चावल, rice"
+            />
+          </label>
+        </div>
+        {product && (
+          <label className="checkbox-field" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: '8px' }}>
+            <input
+              type="checkbox"
+              name="is_active"
+              disabled={saving}
+              checked={isActive}
+              onChange={(event) => setIsActive(event.target.checked)}
+            />
+            <span>Active (available for new customer orders)</span>
+          </label>
+        )}
         {formError && <p ref={formErrorRef} tabIndex={-1} className="form-error" role="alert">{formError}</p>}
         {error && (
           <>

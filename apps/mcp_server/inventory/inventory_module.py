@@ -8,6 +8,8 @@ from apps.mcp_server.inventory.stock_finalization_repository import (
 from apps.mcp_server.inventory.stock_finalization_service import (
     StockFinalizationService,
 )
+from apps.mcp_server.system.auth_repository import AuthRepository
+from apps.mcp_server.system.auth_service import AuthService
 
 
 @module(
@@ -17,8 +19,10 @@ from apps.mcp_server.inventory.stock_finalization_service import (
         ProductRepository,
         StockFinalizationRepository,
         StockFinalizationService,
+        AuthRepository,
+        AuthService,
     ],
-    exports=[ProductRepository, StockFinalizationService],
+    exports=[ProductRepository, StockFinalizationService, AuthService],
 )
 class InventoryModule:
     pass

@@ -8,6 +8,8 @@ from mcp import types
 
 from apps.mcp_server.app_module import AppModule
 from apps.mcp_server.inventory.inventory_repository import ProductRepository
+from apps.mcp_server.system.auth_repository import AuthRepository
+from apps.mcp_server.system.auth_service import AuthService
 from apps.mcp_server.main import LocalMcpApplication, configure_local_transport_security
 from apps.mcp_server.transport_security import LocalTransportSecurityMiddleware
 from nitrostack import NitroTestingModule
@@ -35,10 +37,17 @@ async def test_mcp_database_errors_do_not_expose_filesystem_paths(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_inventory_tools_and_server_info_through_mcp(tmp_path) -> None:
+async def test_inventory_tools_and_server_info_through_mcp(tmp_path, monkeypatch) -> None:
     repository = ProductRepository(tmp_path / "inventory.sqlite3")
+    auth_service = AuthService(AuthRepository(repository))
+    monkeypatch.setattr(
+        auth_service,
+        "authorize_mcp_owner",
+        lambda _ctx: {"owner_id": 1, "username": "owner", "role": "owner"},
+    )
     async with await NitroTestingModule.create(
-        AppModule, overrides={ProductRepository: repository}
+        AppModule,
+        overrides={ProductRepository: repository, AuthService: auth_service},
     ) as harness:
         created = await harness.call_tool(
             "create_product",
@@ -97,7 +106,7 @@ async def test_inventory_tools_and_server_info_through_mcp(tmp_path) -> None:
             "delete_product",
             {"product_id": product_id, "confirmation": "DELETE"},
         )
-        assert deleted == {"deleted": True, "product_id": product_id}
+        assert deleted == {"deleted": True, "product_id": product_id, "deactivated": False}
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "::"])
@@ -137,6 +146,7 @@ async def test_local_transport_security_checks_proxy_and_transport_boundaries(
     assert os.environ["ENABLE_CORS"] == "false"
     assert os.environ["MCP_ALLOWED_HOSTS"] == "127.0.0.1:3000,localhost:3000"
     assert os.environ["MCP_ALLOWED_ORIGINS"] == (
+        "http://127.0.0.1:3000,http://localhost:3000,"
         "http://127.0.0.1:5173,http://127.0.0.1:5174,"
         "http://localhost:5173,http://localhost:5174"
     )

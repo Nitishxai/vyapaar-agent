@@ -31,11 +31,11 @@ describe('Inventory dashboard', () => {
     render(<App api={makeInventoryApi()} />)
     await screen.findByText('Darjeeling tea · 250 g')
 
-    await user.type(screen.getByRole('searchbox', { name: 'Search product name or SKU' }), 'cof-500')
+    await user.type(screen.getByRole('searchbox', { name: 'Search product name, SKU, or alias' }), 'cof-500')
     expect(screen.getByText('Ground coffee · 500 g')).toBeInTheDocument()
     expect(screen.queryByText('Darjeeling tea · 250 g')).not.toBeInTheDocument()
 
-    await user.clear(screen.getByRole('searchbox', { name: 'Search product name or SKU' }))
+    await user.clear(screen.getByRole('searchbox', { name: 'Search product name, SKU, or alias' }))
     await user.click(screen.getByRole('button', { name: 'Filter to low-stock products' }))
     expect(screen.getByText('Darjeeling tea · 250 g')).toBeInTheDocument()
     expect(screen.queryByText('Ground coffee · 500 g')).not.toBeInTheDocument()
@@ -429,5 +429,84 @@ describe('Inventory dashboard', () => {
 
     resolveDelete()
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('supports unit selection, Hindi/Hinglish alias search, and deactivate/reactivate controls', async () => {
+    const user = userEvent.setup()
+    const base: Product = {
+      product_id: 7,
+      name: 'Basmati Rice',
+      sku: 'RICE-5KG',
+      unit_price: 450,
+      unit: 'kg',
+      aliases: ['chawal', 'चावल'],
+      stock_quantity: 20,
+      low_stock_threshold: 5,
+      is_low_stock: false,
+      is_active: true,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    }
+    const api = makeInventoryApi([base])
+    const updateSpy = vi.spyOn(api, 'updateProduct')
+
+    render(<App api={api} />)
+
+    await screen.findByText('Basmati Rice')
+    expect(screen.getByText('kg', { selector: 'td' })).toBeInTheDocument()
+
+    // Search by Hindi alias
+    const searchbox = screen.getByRole('searchbox', { name: 'Search product name, SKU, or alias' })
+    await user.type(searchbox, 'चावल')
+    expect(screen.getByText('Basmati Rice')).toBeInTheDocument()
+    await user.clear(searchbox)
+
+    // Open details and deactivate
+    await user.click(screen.getByRole('button', { name: 'View Basmati Rice' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('chawal, चावल')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Deactivate' }))
+
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith({
+        product_id: 7,
+        is_active: false,
+      }),
+    )
+  })
+
+
+  it('creates a product with a category and filters inventory by category', async () => {
+    const user = userEvent.setup()
+    const seeded: Product[] = [
+      { ...initialProducts[0], category: 'Beverages' },
+      { ...initialProducts[1], category: 'Coffee' },
+    ]
+    const api = makeInventoryApi(seeded)
+    render(<App api={api} />)
+
+    await screen.findByText('Darjeeling tea · 250 g')
+    const categorySelect = screen.getByLabelText('Filter by category')
+    await user.selectOptions(categorySelect, 'Beverages')
+
+    expect(screen.queryByText('Ground coffee · 500 g')).not.toBeInTheDocument()
+    expect(screen.getByText('Darjeeling tea · 250 g')).toBeInTheDocument()
+
+    await user.selectOptions(categorySelect, 'all')
+    await user.click(screen.getByRole('button', { name: 'Add product' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add product' })
+    await user.type(within(dialog).getByLabelText('Product name'), 'Green Tea')
+    await user.type(within(dialog).getByLabelText(/^SKU/), 'TEA-GREEN')
+    await user.type(within(dialog).getByLabelText('Unit price (₹)'), '180')
+    await user.type(within(dialog).getByLabelText('Stock quantity'), '12')
+    const catInput = within(dialog).getByLabelText(/^Category/)
+    await user.clear(catInput)
+    await user.type(catInput, 'Beverages')
+    await user.click(within(dialog).getByRole('button', { name: /^Add product$/ }))
+
+    await screen.findByRole('row', { name: /Green Tea/ })
+    expect(api.createProduct).toHaveBeenCalledWith(
+      expect.objectContaining({ category: 'Beverages' }),
+    )
   })
 })

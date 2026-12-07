@@ -35,7 +35,7 @@ interface AppProps {
 }
 
 type FormMode = 'create' | 'edit' | null
-type StockFilter = 'all' | 'low'
+type StockFilter = 'all' | 'low' | 'inactive'
 type ConnectionState = 'connecting' | 'connected' | 'disconnected' | 'error'
 
 const currency = new Intl.NumberFormat('en-IN', {
@@ -71,6 +71,7 @@ function App({ api = inventoryApi }: AppProps) {
   const [toast, setToast] = useState('')
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<StockFilter>('all')
+  const [categoryFilter, setCategoryFilter] = useState<string>('all')
   const [sortAscending, setSortAscending] = useState(true)
   const [formMode, setFormMode] = useState<FormMode>(null)
   const [editingProduct, setEditingProduct] = useState<Product | undefined>()
@@ -161,14 +162,26 @@ function App({ api = inventoryApi }: AppProps) {
     return () => window.clearTimeout(timer)
   }, [toast])
 
+  const categories = useMemo(() => {
+    const unique = new Set<string>()
+    for (const product of products) {
+      unique.add(product.category ?? 'general')
+    }
+    return Array.from(unique).sort((a, b) => a.localeCompare(b))
+  }, [products])
+
   const visibleProducts = useMemo(() => {
     const normalizedSearch = search.trim().toLocaleLowerCase()
     const filtered = products.filter((product) => {
-      if (filter === 'low' && !product.is_low_stock) return false
+      if (filter === 'low' && (!product.is_low_stock || product.is_active === false)) return false
+      if (filter === 'inactive' && product.is_active !== false) return false
+      if (categoryFilter !== 'all' && (product.category ?? 'general').toLocaleLowerCase() !== categoryFilter.toLocaleLowerCase()) return false
       if (!normalizedSearch) return true
       return (
         product.name.toLocaleLowerCase().includes(normalizedSearch) ||
-        product.sku.toLocaleLowerCase().includes(normalizedSearch)
+        product.sku.toLocaleLowerCase().includes(normalizedSearch) ||
+        (product.category ?? 'general').toLocaleLowerCase().includes(normalizedSearch) ||
+        (product.aliases ?? []).some((alias) => alias.toLocaleLowerCase().includes(normalizedSearch))
       )
     })
     return filtered.sort((left, right) => {
@@ -177,7 +190,7 @@ function App({ api = inventoryApi }: AppProps) {
       })
       return sortAscending ? order : -order
     })
-  }, [filter, products, search, sortAscending])
+  }, [categoryFilter, filter, products, search, sortAscending])
 
   const totalStock = useMemo(
     () => products.reduce((sum, product) => sum + product.stock_quantity, 0),
@@ -264,6 +277,31 @@ function App({ api = inventoryApi }: AppProps) {
     }
   }
 
+  async function toggleProductActive(product: Product) {
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    setActionError('')
+    const nextActive = !(product.is_active ?? true)
+    try {
+      const updated = await api.updateProduct({
+        product_id: product.product_id,
+        is_active: nextActive,
+      })
+      setConnectionState('connected')
+      setToast(nextActive ? `${updated.name} reactivated.` : `${updated.name} deactivated.`)
+      beginRefresh()
+      await refresh()
+      setSelectedProduct(updated)
+    } catch (error) {
+      setConnectionState(connectionStateFor(error))
+      setActionError(`Could not update product status: ${messageFrom(error)}`)
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+
   function askDelete(product: Product) {
     clearProductDetails()
     setDeleteTarget(product)
@@ -325,6 +363,9 @@ function App({ api = inventoryApi }: AppProps) {
           <a className="nav-item nav-item--link" href="/order">
             <MessageSquareText size={17} aria-hidden="true" />
             Customer chat
+          </a>
+          <a className="nav-item nav-item--link" href="/dashboard">
+            Owner dashboard
           </a>
         </nav>
         <div className="topbar-right">
@@ -431,14 +472,25 @@ function App({ api = inventoryApi }: AppProps) {
               <input
                 id="product-search"
                 type="search"
-                aria-label="Search product name or SKU"
+                aria-label="Search product name, SKU, or alias"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search product name or SKU"
+                placeholder="Search product name, SKU, or alias"
               />
               {search && <span className="search-count">{visibleProducts.length} found</span>}
             </label>
             <div className="filter-actions">
+              <select
+                className="filter-button"
+                aria-label="Filter by category"
+                value={categoryFilter}
+                onChange={(event) => setCategoryFilter(event.target.value)}
+              >
+                <option value="all">All categories</option>
+                {categories.map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
               <button
                 className={`filter-button ${filter === 'low' ? 'filter-button--active' : ''}`}
                 aria-label="Filter to low-stock products"
@@ -448,6 +500,14 @@ function App({ api = inventoryApi }: AppProps) {
                 <SlidersHorizontal size={16} aria-hidden="true" />
                 Low stock
                 {lowStockCount > 0 && <span className="filter-count">{lowStockCount}</span>}
+              </button>
+              <button
+                className={`filter-button ${filter === 'inactive' ? 'filter-button--active' : ''}`}
+                aria-label="Filter to inactive products"
+                onClick={() => setFilter(filter === 'inactive' ? 'all' : 'inactive')}
+                aria-pressed={filter === 'inactive'}
+              >
+                Inactive
               </button>
               <button
                 className="icon-button sort-button"
@@ -468,6 +528,7 @@ function App({ api = inventoryApi }: AppProps) {
                   <th scope="col">SKU</th>
                   <th scope="col" className="numeric">Unit price</th>
                   <th scope="col" className="numeric">In stock</th>
+                  <th scope="col">Unit</th>
                   <th scope="col" className="numeric">Alert at</th>
                   <th scope="col">Status</th>
                   <th scope="col"><span className="visually-hidden">Actions</span></th>
@@ -480,6 +541,7 @@ function App({ api = inventoryApi }: AppProps) {
                     <td><span className="skeleton skeleton--sku" /></td>
                     <td><span className="skeleton skeleton--number" /></td>
                     <td><span className="skeleton skeleton--number" /></td>
+                    <td><span className="skeleton skeleton--sku" /></td>
                     <td><span className="skeleton skeleton--number" /></td>
                     <td><span className="skeleton skeleton--status" /></td>
                     <td />
@@ -496,8 +558,14 @@ function App({ api = inventoryApi }: AppProps) {
                           <PackageOpen size={17} aria-hidden="true" />
                         </span>
                         <span className="product-name-stack">
-                          <strong>{product.name}</strong>
-                          <small>Product #{product.product_id}</small>
+                          <strong>
+                            {product.name}
+                            {product.is_active === false && ' (Inactive)'}
+                          </strong>
+                          <small>
+                            Product #{product.product_id} · {product.category ?? 'general'}
+                            {(product.aliases ?? []).length > 0 ? ` · ${(product.aliases ?? []).slice(0, 2).join(', ')}` : ''}
+                          </small>
                         </span>
                       </button>
                     </td>
@@ -506,6 +574,7 @@ function App({ api = inventoryApi }: AppProps) {
                     <td className={`numeric stock-quantity ${product.is_low_stock ? 'stock-quantity--low' : ''}`}>
                       {product.stock_quantity.toLocaleString('en-IN')}
                     </td>
+                    <td>{product.unit ?? 'piece'}</td>
                     <td className="numeric threshold-value">{product.low_stock_threshold.toLocaleString('en-IN')}</td>
                     <td><StockStatus product={product} /></td>
                     <td className="row-actions">
@@ -585,6 +654,7 @@ function App({ api = inventoryApi }: AppProps) {
           onClose={clearProductDetails}
           onEdit={() => startEdit(selectedProduct)}
           onDelete={() => askDelete(selectedProduct)}
+          onToggleActive={() => void toggleProductActive(selectedProduct)}
         />
       )}
       {formMode && (

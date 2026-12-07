@@ -9,6 +9,8 @@ from nitrostack.core.decorators import ToolAnnotations
 
 from apps.mcp_server.inventory.inventory_repository import ProductRepository
 from apps.mcp_server.inventory.inventory_schemas import (
+    CheckStockInput,
+    CheckStockOutput,
     ConfirmStockDeductionInput,
     ConfirmStockDeductionOutput,
     DeleteProductInput,
@@ -19,10 +21,13 @@ from apps.mcp_server.inventory.inventory_schemas import (
     ProductLookupInput,
     ProductOutput,
     ProductUpdateInput,
+    SearchItemInput,
+    SearchItemOutput,
 )
 from apps.mcp_server.inventory.stock_finalization_service import (
     StockFinalizationService,
 )
+from apps.mcp_server.system.auth_service import AuthService
 
 logger = logging.getLogger(__name__)
 Result = TypeVar("Result")
@@ -38,15 +43,17 @@ def _run_database_operation(operation: Callable[[], Result]) -> Result:
         ) from error
 
 
-@injectable(deps=[ProductRepository, StockFinalizationService])
+@injectable(deps=[ProductRepository, StockFinalizationService, AuthService])
 class InventoryTools:
     def __init__(
         self,
         products: ProductRepository,
         finalization: StockFinalizationService,
+        auth: AuthService,
     ) -> None:
         self.products = products
         self.finalization = finalization
+        self.auth = auth
 
     @tool(
         name="create_product",
@@ -63,6 +70,7 @@ class InventoryTools:
     async def create_product(
         self, input: ProductCreateInput, context: ExecutionContext
     ) -> dict:
+        self.auth.authorize_mcp_owner(context)
         context.logger.info(f"Creating inventory product with SKU {input.sku}")
         product = _run_database_operation(lambda: self.products.create(input))
         return product.model_dump(mode="json")
@@ -98,7 +106,11 @@ class InventoryTools:
         ),
     )
     async def list_products(self, input: ProductListInput, context: ExecutionContext) -> dict:
-        products = _run_database_operation(self.products.list_products)
+        products = _run_database_operation(
+            self.products.list_products
+            if input.category is None
+            else (lambda: self.products.list_products(category=input.category))
+        )
         return ProductListOutput(
             products=products, count=len(products)
         ).model_dump(mode="json")
@@ -126,6 +138,48 @@ class InventoryTools:
         ).model_dump(mode="json")
 
     @tool(
+        name="search_item",
+        description="Search inventory products by name, SKU, or Hindi/English/Hinglish aliases.",
+        input_schema=SearchItemInput,
+        output_schema=SearchItemOutput,
+        annotations=ToolAnnotations(
+            destructive_hint=False,
+            idempotent_hint=True,
+            read_only_hint=True,
+            open_world_hint=False,
+        ),
+    )
+    async def search_item(
+        self, input: SearchItemInput, context: ExecutionContext
+    ) -> dict:
+        products = _run_database_operation(
+            lambda: self.products.search_products(
+                input.query, include_inactive=input.include_inactive
+            )
+        )
+        return SearchItemOutput(
+            query=input.query, products=products, count=len(products)
+        ).model_dump(mode="json")
+
+    @tool(
+        name="check_stock",
+        description="Check current stock, unit compatibility, and low-stock status for a product.",
+        input_schema=CheckStockInput,
+        output_schema=CheckStockOutput,
+        annotations=ToolAnnotations(
+            destructive_hint=False,
+            idempotent_hint=True,
+            read_only_hint=True,
+            open_world_hint=False,
+        ),
+    )
+    async def check_stock(
+        self, input: CheckStockInput, context: ExecutionContext
+    ) -> dict:
+        result = _run_database_operation(lambda: self.products.check_stock(input))
+        return result.model_dump(mode="json")
+
+    @tool(
         name="update_product",
         description="Update product details or stock; stock and threshold must remain non-negative.",
         input_schema=ProductUpdateInput,
@@ -140,6 +194,7 @@ class InventoryTools:
     async def update_product(
         self, input: ProductUpdateInput, context: ExecutionContext
     ) -> dict:
+        self.auth.authorize_mcp_owner(context)
         product = _run_database_operation(lambda: self.products.update(input))
         if product is None:
             raise ValueError(f"Product {input.product_id} not found")
@@ -160,10 +215,14 @@ class InventoryTools:
     async def delete_product(
         self, input: DeleteProductInput, context: ExecutionContext
     ) -> dict:
-        if not _run_database_operation(lambda: self.products.delete(input.product_id)):
+        self.auth.authorize_mcp_owner(context)
+        found, deactivated = _run_database_operation(
+            lambda: self.products.delete_or_deactivate(input.product_id)
+        )
+        if not found:
             raise ValueError(f"Product {input.product_id} not found")
         return DeleteProductOutput(
-            deleted=True, product_id=input.product_id
+            deleted=True, product_id=input.product_id, deactivated=deactivated
         ).model_dump(mode="json")
 
     @tool(

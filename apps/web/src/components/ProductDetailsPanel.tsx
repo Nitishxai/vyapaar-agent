@@ -8,6 +8,7 @@ interface ProductDetailsPanelProps {
   onClose: () => void
   onEdit: () => void
   onDelete: () => void
+  onToggleActive?: () => void
 }
 
 const money = new Intl.NumberFormat('en-IN', {
@@ -27,7 +28,12 @@ export function ProductDetailsPanel({
   onClose,
   onEdit,
   onDelete,
+  onToggleActive,
 }: ProductDetailsPanelProps) {
+  const isActive = product.is_active ?? true
+  const unit = product.unit ?? 'piece'
+  const category = product.category ?? 'general'
+  const aliases = product.aliases ?? []
   return (
     <Modal
       title={product.name}
@@ -50,13 +56,17 @@ export function ProductDetailsPanel({
             <div>
               <span>Available stock</span>
               <strong>{product.stock_quantity.toLocaleString('en-IN')}</strong>
-              <small>units on hand</small>
+              <small>{unit} on hand</small>
             </div>
             <StockStatus product={product} />
           </div>
           <dl className="detail-list">
             <div><dt>Unit price</dt><dd>{money.format(product.unit_price)}</dd></div>
             <div><dt>Low-stock threshold</dt><dd>{product.low_stock_threshold.toLocaleString('en-IN')} units</dd></div>
+            <div><dt>Category</dt><dd>{category}</dd></div>
+            <div><dt>Unit</dt><dd>{unit}</dd></div>
+            <div><dt>Status</dt><dd>{isActive ? 'Active' : 'Inactive'}</dd></div>
+            <div><dt>Aliases</dt><dd>{aliases.length > 0 ? aliases.join(', ') : 'None'}</dd></div>
             <div><dt>Product ID</dt><dd>#{product.product_id}</dd></div>
             <div><dt>Created</dt><dd><CalendarDays size={14} aria-hidden="true" />{date.format(new Date(product.created_at))}</dd></div>
             <div><dt>Last updated</dt><dd><CalendarDays size={14} aria-hidden="true" />{date.format(new Date(product.updated_at))}</dd></div>
@@ -71,6 +81,11 @@ export function ProductDetailsPanel({
           <button className="button button--quiet" onClick={onDelete}>
             <Trash2 size={16} aria-hidden="true" /> Delete
           </button>
+          {onToggleActive && (
+            <button className="button button--outline" onClick={onToggleActive}>
+              {isActive ? 'Deactivate' : 'Reactivate'}
+            </button>
+          )}
           <button className="button button--primary" onClick={onEdit}>
             <Pencil size={16} aria-hidden="true" /> Edit product
           </button>
