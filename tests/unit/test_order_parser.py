@@ -487,13 +487,13 @@ def test_keeps_numeric_quantity_associated_with_nearest_product() -> None:
     ("order_text", "draft"),
     [
         (
-            "Add 2 dozen eggs.",
+            "Add 2 crates eggs.",
             {
                 "items": [
                     {
                         "product_text": "eggs",
                         "quantity_text": "2",
-                        "unit_text": "dozen",
+                        "unit_text": "crates",
                     }
                 ]
             },

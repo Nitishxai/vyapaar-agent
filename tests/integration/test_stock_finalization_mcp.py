@@ -57,7 +57,7 @@ async def test_confirm_stock_deduction_mcp_tool_end_to_end(
         ProductCreateInput(
             name="Tea",
             sku="TEA-001",
-            unit_price=12.5,
+            unit_price=12.5, unit="pack",
             stock_quantity=5,
         )
     )

@@ -1,6 +1,7 @@
 import ipaddress
 import json
 import re
+import unicodedata
 from http.client import HTTPException
 from urllib.error import URLError
 from urllib.parse import urlsplit
@@ -27,20 +28,37 @@ CLARIFICATION_MESSAGE = (
 TOKEN_EDGE_PUNCTUATION = ".,!?;:()[]{}\"'।॥"
 SYSTEM_PROMPT = """Copy line items from the order into the provided JSON schema.
 A product and quantity must both appear explicitly in the same order clause.
-Copy product_text, quantity_text, and any unit_text exactly. quantity_text must
-be only the number word or digits, not a unit. unit_text must be the exact
-stated unit or null when none was stated. The only supported units are kg, g,
-litre, ml, piece, and pack; ordinary plurals of litre, piece, and pack are
-allowed. Never infer a product, quantity, or unit, convert quantities or units,
-or reuse evidence across products. In Hinglish, "de do" means "give"; it is
-not the number "do". If any requested product or quantity is missing, or any
+Copy product_text, quantity_text, and any unit_text verbatim as exact
+substrings of the user order. Preserve the exact script and spelling of the
+user input: NEVER transliterate or translate Latin/Hinglish words (such as
+chawal, maggi, kg) into Devanagari, and NEVER transliterate Devanagari words
+into Latin. quantity_text must be only the number word or digits, not a unit.
+CRITICAL UNIT RULE: If no unit word appears explicitly in the clause,
+unit_text MUST be null. NEVER guess or invent "pack", "packs", "piece", or
+"pieces" from a product name or quantity (for example, "3 maggi de do" has NO
+unit word, so unit_text MUST be null). Supported units are kg (kilo, kilogram,
+किलो, किलोग्राम, किग्रा), gram/g (ग्राम, ग्रा), litre (litres, लीटर), ml
+(मिलीलीटर, मिली), piece (pieces, पीस), pack (packs, पैकेट), and dozen
+(दर्जन). Never infer a product, quantity, or unit, convert quantities or
+units, or reuse evidence across products. In Hinglish, "de do" means "give"; it
+is not the number "do". If any requested product or quantity is missing, or any
 unit is unsupported or ambiguous, return {"items":[]}.
 
 Examples:
 Order: Add 2 packs of tea and 3 coffee.
 JSON: {"items":[{"product_text":"tea","quantity_text":"2","unit_text":"packs"},{"product_text":"coffee","quantity_text":"3","unit_text":null}]}
-Order: 2 kg chawal aur 1 Maggi
-JSON: {"items":[{"product_text":"chawal","quantity_text":"2","unit_text":"kg"},{"product_text":"Maggi","quantity_text":"1","unit_text":null}]}
+Order: 3 maggi aur 2 pieces soap
+JSON: {"items":[{"product_text":"maggi","quantity_text":"3","unit_text":null},{"product_text":"soap","quantity_text":"2","unit_text":"pieces"}]}
+Order: mujhe 2 kg chawal aur 1 maggi chahiye
+JSON: {"items":[{"product_text":"chawal","quantity_text":"2","unit_text":"kg"},{"product_text":"maggi","quantity_text":"1","unit_text":null}]}
+Order: 2 kg chawal aur 3 maggi de do
+JSON: {"items":[{"product_text":"chawal","quantity_text":"2","unit_text":"kg"},{"product_text":"maggi","quantity_text":"3","unit_text":null}]}
+Order: 2 kg chawal
+JSON: {"items":[{"product_text":"chawal","quantity_text":"2","unit_text":"kg"}]}
+Order: मुझे 2 किलो चावल और 1 मैगी चाहिए
+JSON: {"items":[{"product_text":"चावल","quantity_text":"2","unit_text":"किलो"},{"product_text":"मैगी","quantity_text":"1","unit_text":null}]}
+Order: 1 दर्जन साबुन और 500 ग्राम चीनी
+JSON: {"items":[{"product_text":"साबुन","quantity_text":"1","unit_text":"दर्जन"},{"product_text":"चीनी","quantity_text":"500","unit_text":"ग्राम"}]}
 Order: मुझे दो चाय और 3 कॉफी चाहिए
 JSON: {"items":[{"product_text":"चाय","quantity_text":"दो","unit_text":null},{"product_text":"कॉफी","quantity_text":"3","unit_text":null}]}
 Order: Mujhe do chai aur 3 coffee chahiye
@@ -48,19 +66,46 @@ JSON: {"items":[{"product_text":"chai","quantity_text":"do","unit_text":null},{"
 Order: Bhai 2 Maggi aur Parle-G de do.
 JSON: {"items":[]}"""
 
+WORD_BOUNDARY_BEFORE = r"(?<![\w\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962-\u0963])"
+WORD_BOUNDARY_AFTER = r"(?![\w\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962-\u0963])"
+
 UNIT_FORMS: dict[str, OrderUnit] = {
     "kg": "kg",
+    "kilo": "kg",
+    "kilos": "kg",
+    "kilogram": "kg",
+    "kilograms": "kg",
+    "किलो": "kg",
+    "किलोग्राम": "kg",
+    "किग्रा": "kg",
     "g": "g",
+    "gram": "gram",
+    "grams": "gram",
+    "ग्राम": "gram",
+    "ग्रा": "gram",
     "litre": "litre",
     "litres": "litre",
+    "liter": "litre",
+    "liters": "litre",
+    "लीटर": "litre",
     "ml": "ml",
+    "मिलीलीटर": "ml",
+    "मिली": "ml",
     "piece": "piece",
     "pieces": "piece",
+    "पीस": "piece",
     "pack": "pack",
     "packs": "pack",
+    "पैकेट": "pack",
+    "dozen": "dozen",
+    "dozens": "dozen",
+    "दर्जन": "dozen",
 }
+_UNIT_ALTERNATION = "|".join(
+    re.escape(token) for token in sorted(UNIT_FORMS, key=len, reverse=True)
+)
 UNIT_PATTERN = re.compile(
-    r"(?<!\w)(?:litres|pieces|packs|litre|piece|pack|kg|ml|g)(?!\w)",
+    f"{WORD_BOUNDARY_BEFORE}(?:{_UNIT_ALTERNATION}){WORD_BOUNDARY_AFTER}",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -85,7 +130,7 @@ def _contains_verbatim(text: str, phrase: str) -> bool:
     phrase = phrase.strip()
     if not phrase:
         return False
-    pattern = rf"(?<!\w){re.escape(phrase)}(?!\w)"
+    pattern = rf"{WORD_BOUNDARY_BEFORE}{re.escape(phrase)}{WORD_BOUNDARY_AFTER}"
     return re.search(pattern, text, flags=re.IGNORECASE | re.UNICODE) is not None
 
 
@@ -93,7 +138,7 @@ def _phrase_spans(text: str, phrase: str) -> list[tuple[int, int]]:
     phrase = phrase.strip()
     if not phrase:
         return []
-    pattern = rf"(?<!\w){re.escape(phrase)}(?!\w)"
+    pattern = rf"{WORD_BOUNDARY_BEFORE}{re.escape(phrase)}{WORD_BOUNDARY_AFTER}"
     return [
         (match.start(), match.end())
         for match in re.finditer(pattern, text, flags=re.IGNORECASE | re.UNICODE)
@@ -116,7 +161,8 @@ def _span_distance(left: tuple[int, int], right: tuple[int, int]) -> int:
 
 
 def _normalize_unit(unit_text: str) -> OrderUnit | None:
-    return UNIT_FORMS.get(unit_text.strip().casefold())
+    normalized = unicodedata.normalize("NFKC", unit_text).strip().casefold()
+    return UNIT_FORMS.get(normalized)
 
 
 def _unit_association_candidates(

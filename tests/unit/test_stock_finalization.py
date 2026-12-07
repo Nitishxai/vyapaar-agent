@@ -88,7 +88,7 @@ def test_valid_payment_deducts_reserved_stock_and_records_movement_once(
 ) -> None:
     db_path, products, orders, payments, finalization = _setup_env(tmp_path, monkeypatch)
     tea = products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, stock_quantity=5)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, unit="pack", stock_quantity=5)
     )
     order_id = _create_confirmed_order(
         orders,
@@ -151,7 +151,7 @@ def test_valid_payment_deducts_reserved_stock_and_records_movement_once(
 def test_failed_payment_cannot_deduct_stock(tmp_path, monkeypatch) -> None:
     db_path, products, orders, payments, finalization = _setup_env(tmp_path, monkeypatch)
     tea = products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, stock_quantity=5)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, unit="pack", stock_quantity=5)
     )
     order_id = _create_confirmed_order(
         orders,
@@ -198,7 +198,7 @@ def test_expired_payment_cannot_deduct_stock(tmp_path, monkeypatch) -> None:
         tmp_path, monkeypatch, ttl_seconds="1"
     )
     tea = products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, stock_quantity=5)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, unit="pack", stock_quantity=5)
     )
     order_id = _create_confirmed_order(
         orders,
@@ -235,7 +235,7 @@ def test_expired_payment_cannot_deduct_stock(tmp_path, monkeypatch) -> None:
 def test_missing_reservation_is_rejected(tmp_path, monkeypatch) -> None:
     db_path, products, orders, payments, finalization = _setup_env(tmp_path, monkeypatch)
     tea = products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, stock_quantity=5)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, unit="pack", stock_quantity=5)
     )
     order_id = _create_confirmed_order(
         orders,
@@ -272,7 +272,7 @@ def test_missing_reservation_is_rejected(tmp_path, monkeypatch) -> None:
 def test_duplicate_completion_does_not_deduct_twice(tmp_path, monkeypatch) -> None:
     db_path, products, orders, payments, finalization = _setup_env(tmp_path, monkeypatch)
     tea = products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, stock_quantity=5)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, unit="pack", stock_quantity=5)
     )
     order_id = _create_confirmed_order(
         orders,
@@ -316,7 +316,7 @@ def test_duplicate_completion_does_not_deduct_twice(tmp_path, monkeypatch) -> No
 def test_concurrent_finalization_cannot_oversell(tmp_path, monkeypatch) -> None:
     db_path, products, orders, payments, finalization = _setup_env(tmp_path, monkeypatch)
     tea = products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, stock_quantity=3)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, unit="pack", stock_quantity=3)
     )
     order_id = _create_confirmed_order(
         orders,
@@ -370,10 +370,10 @@ def test_concurrent_finalization_cannot_oversell(tmp_path, monkeypatch) -> None:
 def test_database_rollback_restores_all_previous_values(tmp_path, monkeypatch) -> None:
     db_path, products, orders, payments, finalization = _setup_env(tmp_path, monkeypatch)
     tea = products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, stock_quantity=5)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, unit="pack", stock_quantity=5)
     )
     sugar = products.create(
-        ProductCreateInput(name="Sugar", sku="SUG-001", unit_price=40.0, stock_quantity=5)
+        ProductCreateInput(name="Sugar", sku="SUG-001", unit_price=40.0, unit="kg", stock_quantity=5)
     )
     order_id = _create_confirmed_order(
         orders,
@@ -439,7 +439,7 @@ def test_database_rollback_restores_all_previous_values(tmp_path, monkeypatch) -
 def test_invalid_payment_order_association_is_rejected(tmp_path, monkeypatch) -> None:
     db_path, products, orders, payments, finalization = _setup_env(tmp_path, monkeypatch)
     tea = products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, stock_quantity=10)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, unit="pack", stock_quantity=10)
     )
     order_1 = _create_confirmed_order(
         orders,
@@ -490,7 +490,7 @@ def test_invalid_payment_order_association_is_rejected(tmp_path, monkeypatch) ->
 def test_unauthorized_actor_is_rejected_and_audited(tmp_path, monkeypatch) -> None:
     db_path, products, orders, payments, finalization = _setup_env(tmp_path, monkeypatch)
     products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, stock_quantity=5)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=25.0, unit="pack", stock_quantity=5)
     )
     order_id = _create_confirmed_order(
         orders,

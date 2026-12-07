@@ -10,7 +10,7 @@ from pydantic import (
     model_validator,
 )
 
-OrderUnit = Literal["kg", "g", "litre", "ml", "piece", "pack"]
+OrderUnit = Literal["kg", "g", "gram", "litre", "ml", "piece", "pack", "dozen"]
 
 
 class OrderInput(BaseModel):
@@ -94,7 +94,7 @@ class OrderParseOutput(BaseModel):
 
 
 OrderStatus = Literal["draft", "confirmed", "paid", "cancelled"]
-UnresolvedProductReason = Literal["unknown", "ambiguous"]
+UnresolvedProductReason = Literal["unknown", "ambiguous", "inactive", "incompatible_unit"]
 
 
 class CreateOrderDraftInput(OrderInput):

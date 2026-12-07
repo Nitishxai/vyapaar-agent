@@ -81,6 +81,7 @@ def create_product(
             name=name,
             sku=sku,
             unit_price=price,
+            unit="pack",
             stock_quantity=stock,
         )
     )
@@ -204,11 +205,33 @@ def test_corrupt_order_total_is_not_returned_as_a_valid_order(tmp_path) -> None:
 
 def test_catalogue_prices_with_unrepresentable_precision_are_rejected(tmp_path) -> None:
     service, products, orders = make_service(tmp_path)
-    product_id = create_product(products)
+    create_product(products)
     with sqlite3.connect(products.database_path) as connection:
+        connection.execute("DROP TABLE products")
         connection.execute(
-            "UPDATE products SET unit_price = 1.234 WHERE product_id = ?",
-            (product_id,),
+            """
+            CREATE TABLE products (
+                product_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                sku TEXT NOT NULL,
+                unit_price REAL NOT NULL,
+                price_paise INTEGER,
+                unit TEXT NOT NULL DEFAULT 'pack',
+                aliases_json TEXT NOT NULL DEFAULT '[]',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                stock_quantity INTEGER NOT NULL,
+                low_stock_threshold INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO products
+                (name, sku, unit_price, price_paise, stock_quantity, low_stock_threshold, created_at, updated_at)
+            VALUES ('Tea', 'TEA-001', 1.234, NULL, 10, 2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+            """
         )
 
     with pytest.raises(ValueError, match="represented safely in paise"):
@@ -218,7 +241,12 @@ def test_catalogue_prices_with_unrepresentable_precision_are_rejected(tmp_path) 
 
 def test_catalogue_prices_above_json_safe_integer_are_rejected(tmp_path) -> None:
     service, products, orders = make_service(tmp_path)
-    create_product(products, price=90_071_992_547_409.92)
+    product_id = create_product(products)
+    with sqlite3.connect(products.database_path) as connection:
+        connection.execute(
+            "UPDATE products SET price_paise = ? WHERE product_id = ?",
+            (9_007_199_254_740_992, product_id),
+        )
 
     with pytest.raises(ValueError, match="represented safely in paise"):
         make_draft(service)

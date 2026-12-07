@@ -1,4 +1,5 @@
 import hashlib
+import json
 import sqlite3
 import unicodedata
 from contextlib import contextmanager
@@ -10,6 +11,7 @@ from uuid import UUID
 from nitrostack import injectable
 
 from apps.mcp_server.inventory.inventory_repository import ProductRepository
+from apps.mcp_server.inventory.inventory_schemas import are_units_compatible
 from apps.mcp_server.orders.order_schemas import (
     OrderActionOutput,
     OrderDraftResult,
@@ -263,14 +265,25 @@ class OrderRepository:
 
             products = connection.execute(
                 """
-                SELECT product_id, name, unit_price
+                SELECT product_id, name, unit_price, price_paise, unit, aliases_json, is_active
                 FROM products
                 ORDER BY product_id
                 """
             ).fetchall()
-            normalized_catalogue = [
-                (row, self._normalize_product_name(row["name"])) for row in products
-            ]
+            normalized_catalogue: list[tuple[sqlite3.Row, set[str]]] = []
+            for row in products:
+                names = {self._normalize_product_name(row["name"])}
+                raw_aliases = row["aliases_json"] if "aliases_json" in row.keys() else "[]"
+                try:
+                    parsed_aliases = json.loads(raw_aliases or "[]")
+                    if isinstance(parsed_aliases, list):
+                        for alias in parsed_aliases:
+                            if isinstance(alias, str) and alias.strip():
+                                names.add(self._normalize_product_name(alias))
+                except (TypeError, ValueError):
+                    pass
+                normalized_catalogue.append((row, names))
+
             matched: list[tuple[ParsedOrderItem, sqlite3.Row, int, int]] = []
             unresolved: list[UnresolvedProductOutput] = []
             total_paise = 0
@@ -279,8 +292,8 @@ class OrderRepository:
                 requested_name = self._normalize_product_name(item.product_name)
                 matches = [
                     row
-                    for row, name in normalized_catalogue
-                    if name == requested_name
+                    for row, names in normalized_catalogue
+                    if requested_name in names
                 ]
                 if not matches:
                     unresolved.append(
@@ -290,7 +303,18 @@ class OrderRepository:
                         )
                     )
                     continue
-                if len(matches) > 1:
+                active_matches = [
+                    row for row in matches if int(row["is_active"]) == 1
+                ]
+                if not active_matches:
+                    unresolved.append(
+                        UnresolvedProductOutput(
+                            product_name=item.product_name,
+                            reason="inactive",
+                        )
+                    )
+                    continue
+                if len(active_matches) > 1:
                     unresolved.append(
                         UnresolvedProductOutput(
                             product_name=item.product_name,
@@ -299,8 +323,26 @@ class OrderRepository:
                     )
                     continue
 
-                product = matches[0]
-                unit_price_paise = self._price_in_paise(product["unit_price"])
+                product = active_matches[0]
+                product_unit = str(product["unit"] or "piece")
+                if (
+                    item.unit is not None
+                    and not are_units_compatible(item.unit, product_unit)
+                ):
+                    unresolved.append(
+                        UnresolvedProductOutput(
+                            product_name=item.product_name,
+                            reason="incompatible_unit",
+                        )
+                    )
+                    continue
+                unit_price_paise = (
+                    int(product["price_paise"])
+                    if product["price_paise"] is not None
+                    else self._price_in_paise(product["unit_price"])
+                )
+                if unit_price_paise < 0 or unit_price_paise > MAX_SAFE_JSON_INTEGER:
+                    raise ValueError("Product price cannot be represented safely in paise.")
                 if item.quantity > MAX_SAFE_JSON_INTEGER:
                     raise ValueError("Order quantity exceeds the supported limit.")
                 line_total_paise = unit_price_paise * item.quantity
@@ -435,10 +477,10 @@ class OrderRepository:
             reservations: list[tuple[int, int]] = []
             for line in lines:
                 product = connection.execute(
-                    "SELECT stock_quantity FROM products WHERE product_id = ?",
+                    "SELECT stock_quantity, is_active FROM products WHERE product_id = ?",
                     (line["product_id"],),
                 ).fetchone()
-                if product is None:
+                if product is None or int(product["is_active"]) != 1:
                     raise OrderStateError(
                         f"Catalogue product {line['product_name_snapshot']} is no longer available."
                     )

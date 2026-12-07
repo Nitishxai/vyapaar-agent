@@ -42,6 +42,7 @@ async def test_order_service_tools_through_nitrostack_mcp(tmp_path) -> None:
             name="Tea",
             sku="TEA-001",
             unit_price=1.23,
+            unit="pack",
             stock_quantity=3,
         )
     )
