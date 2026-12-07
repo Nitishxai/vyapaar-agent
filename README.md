@@ -197,7 +197,7 @@ Verified locally:
 - **Local vs. Cloud Verification:** All F00–F14 features, Interactive Demo Mode, Streamable HTTP `/mcp`, F08 stock finalization, and deterministic Ollama fallback are verified locally. Cloud deployment to NitroCloud (`HOST=0.0.0.0`, `VYAPAAR_NITROCLOUD_MODE=true`) is **not yet deployed or verified live**.
 - **Single-Node SQLite:** No PostgreSQL integration is implemented in the current release; SQLite is used for local and demo persistence.
 - **Simulated Payments Only:** No real UPI rail, payment gateway, or bank integration is connected.
-- **Strict Unit Parsing:** MCP `parse_customer_order` requires explicit supported units when specifying packaged/weighed items (e.g., `2 packs Maggi aur 1 packs Parle-G`).
+- **Strict Unit Parsing (MCP vs. Browser Demo):** Direct MCP `parse_customer_order` / `create_order_draft` requires explicit supported units verbatim for packaged/weighed items (e.g., `2 packs Maggi aur 1 packs Parle-G`), whereas the browser **Demo Order Chat** (`/api/demo/chat/draft` against isolated `demo_workspace.sqlite3`) accepts sample shorthand like `2 Maggi aur 1 Parle-G` via deterministic demo catalogue matching.
 
 ## Future Roadmap (Design Completed, Not Yet Implemented)
 - **F15–F20 Dual Deployment Architecture:** Stateless NitroCloud Demo profile (`Mode A`) + PostgreSQL-backed Persistent Business Platform (`Mode B`) with multi-business isolation and `pg_dump`/restore tooling.
