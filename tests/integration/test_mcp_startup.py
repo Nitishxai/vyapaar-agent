@@ -461,12 +461,18 @@ async def test_public_tunnel_serves_frontend_assets_api_mcp_and_blocks_sensitive
                 assert '<div id="root"></div>' not in blocked.text
 
 
-def test_nitrocloud_mode_allows_0000_only_when_explicitly_enabled(monkeypatch) -> None:
+def test_nitrocloud_mode_accepts_platform_bind_host_without_custom_flag(monkeypatch) -> None:
     monkeypatch.delenv("VYAPAAR_NITROCLOUD_MODE", raising=False)
     monkeypatch.setenv("HOST", "0.0.0.0")
     monkeypatch.setenv("PORT", "3000")
-    with pytest.raises(RuntimeError, match="loopback"):
-        configure_local_transport_security()
+    monkeypatch.setenv("MCP_TRANSPORT_TYPE", "http")
+    monkeypatch.setenv("VYAPAAR_PUBLIC_HOSTS", "vyapaar.nitrocloud.app")
+    monkeypatch.setenv("VYAPAAR_PUBLIC_ORIGINS", "https://vyapaar.nitrocloud.app")
+    configure_local_transport_security()
+
+    import os
+    assert os.environ["HOST"] == "0.0.0.0"
+    assert "vyapaar.nitrocloud.app" in os.environ["MCP_ALLOWED_HOSTS"]
 
     monkeypatch.setenv("VYAPAAR_NITROCLOUD_MODE", "true")
     monkeypatch.setenv("HOST", "0.0.0.0")
