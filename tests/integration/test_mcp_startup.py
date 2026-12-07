@@ -459,3 +459,32 @@ async def test_public_tunnel_serves_frontend_assets_api_mcp_and_blocks_sensitive
                 blocked = await client.get(sensitive, headers=headers)
                 assert blocked.status_code == 404
                 assert '<div id="root"></div>' not in blocked.text
+
+
+def test_nitrocloud_mode_allows_0000_only_when_explicitly_enabled(monkeypatch) -> None:
+    monkeypatch.delenv("VYAPAAR_NITROCLOUD_MODE", raising=False)
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    monkeypatch.setenv("PORT", "3000")
+    with pytest.raises(RuntimeError, match="loopback"):
+        configure_local_transport_security()
+
+    monkeypatch.setenv("VYAPAAR_NITROCLOUD_MODE", "true")
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    monkeypatch.setenv("PORT", "3000")
+    monkeypatch.setenv("MCP_TRANSPORT_TYPE", "http")
+    monkeypatch.setenv("VYAPAAR_PUBLIC_HOSTS", "vyapaar.nitrocloud.app")
+    monkeypatch.setenv("VYAPAAR_PUBLIC_ORIGINS", "https://vyapaar.nitrocloud.app")
+    configure_local_transport_security()
+
+    import os
+    assert os.environ["HOST"] == "0.0.0.0"
+    assert os.environ["MCP_TRANSPORT_TYPE"] == "http"
+    assert "vyapaar.nitrocloud.app" in os.environ["MCP_ALLOWED_HOSTS"]
+    assert "https://vyapaar.nitrocloud.app" in os.environ["MCP_ALLOWED_ORIGINS"]
+
+
+def test_root_main_delegates_to_apps_mcp_server_main() -> None:
+    import main as root_main
+    from apps.mcp_server import main as server_main
+
+    assert root_main.main is server_main.main

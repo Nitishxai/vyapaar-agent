@@ -23,8 +23,17 @@ from apps.mcp_server.transport_security import (
 
 def configure_local_transport_security() -> None:
     """Pin HTTP transport configuration to the approved local development boundary."""
-    host = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
-    if host not in {"127.0.0.1", "localhost"}:
+    nitrocloud_mode = (
+        os.environ.get("VYAPAAR_NITROCLOUD_MODE", "").strip().lower() == "true"
+    )
+    default_host = "0.0.0.0" if nitrocloud_mode else "127.0.0.1"
+    host = os.environ.get("HOST", default_host).strip() or default_host
+    allowed_bind_hosts = (
+        {"0.0.0.0", "127.0.0.1", "localhost"}
+        if nitrocloud_mode
+        else {"127.0.0.1", "localhost"}
+    )
+    if host not in allowed_bind_hosts:
         raise RuntimeError("Vyapaar Agent's MCP server must bind to a loopback host")
 
     try:
@@ -35,7 +44,7 @@ def configure_local_transport_security() -> None:
         raise RuntimeError("Vyapaar Agent's MCP server port must be between 1 and 65535")
 
     os.environ.setdefault("MCP_TRANSPORT_TYPE", "http")
-    os.environ["HOST"] = "127.0.0.1"
+    os.environ["HOST"] = host if nitrocloud_mode else "127.0.0.1"
     os.environ["ENABLE_CORS"] = "false"
     try:
         public_hosts = sorted(parse_public_hosts(os.environ.get("VYAPAAR_PUBLIC_HOSTS")))
