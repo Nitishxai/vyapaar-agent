@@ -1,16 +1,24 @@
 ﻿import asyncio
 import os
-from typing import Optional
+from pathlib import Path
+from typing import Optional, Type
 
 from nitrostack.core.app_config import resolve_http_port
 from nitrostack.core.app_runtime import McpApplication
 from starlette.applications import Starlette
-from starlette.routing import Mount
+from starlette.requests import Request
+from starlette.responses import FileResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
 from apps.api.payment_api import create_payment_api
 from apps.mcp_server.app_module import AppModule
-from apps.mcp_server.transport_security import LocalTransportSecurityMiddleware
+from apps.mcp_server.transport_security import (
+    LocalTransportSecurityMiddleware,
+    parse_public_hosts,
+    parse_public_origins,
+)
 
 
 def configure_local_transport_security() -> None:
@@ -26,22 +34,41 @@ def configure_local_transport_security() -> None:
     if not 1 <= port <= 65535:
         raise RuntimeError("Vyapaar Agent's MCP server port must be between 1 and 65535")
 
+    os.environ.setdefault("MCP_TRANSPORT_TYPE", "http")
     os.environ["HOST"] = "127.0.0.1"
     os.environ["ENABLE_CORS"] = "false"
-    os.environ["MCP_ALLOWED_HOSTS"] = (
-        f"127.0.0.1:{port},localhost:{port}"
+    try:
+        public_hosts = sorted(parse_public_hosts(os.environ.get("VYAPAAR_PUBLIC_HOSTS")))
+        public_origins = sorted(parse_public_origins(os.environ.get("VYAPAAR_PUBLIC_ORIGINS")))
+    except ValueError as error:
+        raise RuntimeError(f"Invalid public transport configuration: {error}") from error
+
+    os.environ["MCP_ALLOWED_HOSTS"] = ",".join(
+        (
+            f"127.0.0.1:{port}",
+            f"localhost:{port}",
+            *public_hosts,
+        )
     )
     os.environ["MCP_ALLOWED_ORIGINS"] = ",".join(
         (
+            f"http://127.0.0.1:{port}",
+            f"http://localhost:{port}",
             "http://127.0.0.1:5173",
             "http://127.0.0.1:5174",
             "http://localhost:5173",
             "http://localhost:5174",
+            *public_origins,
         )
     )
 
 
 class LocalMcpApplication(McpApplication):
+    def __init__(self, app_class: Type) -> None:
+        super().__init__(app_class)
+        if self.server_config.transport_type is None:
+            self.server_config.transport_type = "http"
+
     def get_combined_app(
         self,
         *,
@@ -58,11 +85,30 @@ class LocalMcpApplication(McpApplication):
             stateless=stateless,
             json_response=json_response,
         )
+        dist_dir = Path(__file__).resolve().parents[2] / "apps" / "web" / "dist"
+        index_html = dist_dir / "index.html"
+        assets_dir = dist_dir / "assets"
+
+        async def serve_spa_index(_request: Request) -> Response:
+            if not index_html.is_file():
+                return Response("Frontend build not found", status_code=404)
+            return FileResponse(index_html, media_type="text/html")
+
+        lifespan = getattr(getattr(application, "router", None), "lifespan_context", None)
         combined_application = Starlette(
             routes=[
                 Mount("/api", app=create_payment_api()),
+                Mount("/assets", app=StaticFiles(directory=str(assets_dir), check_dir=False)),
+                Route("/", endpoint=serve_spa_index, methods=["GET", "HEAD"]),
+                Route("/order", endpoint=serve_spa_index, methods=["GET", "HEAD"]),
+                Route("/order/", endpoint=serve_spa_index, methods=["GET", "HEAD"]),
+                Route("/dashboard", endpoint=serve_spa_index, methods=["GET", "HEAD"]),
+                Route("/dashboard/", endpoint=serve_spa_index, methods=["GET", "HEAD"]),
+                Route("/pay", endpoint=serve_spa_index, methods=["GET", "HEAD"]),
+                Route("/pay/{path:path}", endpoint=serve_spa_index, methods=["GET", "HEAD"]),
                 Mount("/", app=application),
-            ]
+            ],
+            lifespan=lifespan,
         )
         return LocalTransportSecurityMiddleware(
             combined_application, expected_port=resolve_http_port()
