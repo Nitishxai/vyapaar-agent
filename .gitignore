@@ -61,6 +61,7 @@ cover/
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
+/data/
 /data/*.sqlite3
 /data/*.sqlite3-*
 
@@ -226,3 +227,10 @@ __marimo__/
 
 !/apps/web/src/lib/
 !/apps/web/src/lib/mcpInventoryApi.ts
+
+# Local databases, backups, and env variants
+.env.*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.bak
