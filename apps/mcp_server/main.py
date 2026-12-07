@@ -23,16 +23,11 @@ from apps.mcp_server.transport_security import (
 
 def configure_local_transport_security() -> None:
     """Pin HTTP transport configuration to the approved local development boundary."""
-    requested_host = os.environ.get("HOST", "").strip()
-    # NitroStack's generated Python container sets HOST=0.0.0.0 itself.
-    # Treat that explicit platform bind address as deployment opt-in even
-    # when the platform cannot inject VYAPAAR_NITROCLOUD_MODE.
     nitrocloud_mode = (
         os.environ.get("VYAPAAR_NITROCLOUD_MODE", "").strip().lower() == "true"
-        or requested_host == "0.0.0.0"
     )
     default_host = "0.0.0.0" if nitrocloud_mode else "127.0.0.1"
-    host = requested_host or default_host
+    host = os.environ.get("HOST", default_host).strip() or default_host
     allowed_bind_hosts = (
         {"0.0.0.0", "127.0.0.1", "localhost"}
         if nitrocloud_mode

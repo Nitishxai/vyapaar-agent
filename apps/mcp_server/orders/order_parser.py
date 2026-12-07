@@ -5,7 +5,10 @@ import unicodedata
 from http.client import HTTPException
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
+
+_DEFAULT_URLOPEN = urlopen
+_NO_PROXY_OPENER = build_opener(ProxyHandler({}))
 
 from nitrostack import injectable
 from pydantic import ValidationError
@@ -520,7 +523,10 @@ class OllamaOrderParser:
             method="POST",
         )
         try:
-            with urlopen(request, timeout=self.timeout_seconds) as response:
+            open_fn = (
+                _NO_PROXY_OPENER.open if urlopen is _DEFAULT_URLOPEN else urlopen
+            )
+            with open_fn(request, timeout=self.timeout_seconds) as response:
                 return response.read()
         except (HTTPException, URLError, TimeoutError, OSError) as exc:
             raise OrderParserUnavailableError(
