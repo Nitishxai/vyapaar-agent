@@ -67,7 +67,7 @@ def prepare_payment(
         ProductCreateInput(
             name="Tea",
             sku="TEA-001",
-            unit_price=2.5,
+            unit_price=2.5, unit="pack",
             stock_quantity=5,
         )
     )

@@ -5,6 +5,8 @@ from fastapi import FastAPI, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from apps.api.auth_api import create_auth_router
+from apps.api.dashboard_api import create_dashboard_router
 from apps.api.invoice_api import create_invoice_router
 from apps.mcp_server.billing.invoice_repository import InvoiceRepository
 from apps.mcp_server.billing.invoice_service import (
@@ -23,6 +25,9 @@ from apps.mcp_server.billing.payment_service import (
 )
 from apps.mcp_server.inventory.inventory_repository import ProductRepository
 from apps.mcp_server.orders.order_repository import OrderRepository
+from apps.mcp_server.system.auth_repository import AuthRepository
+from apps.mcp_server.system.auth_service import AuthError, AuthService
+from apps.mcp_server.system.dashboard_repository import DashboardRepository
 
 
 def create_payment_api(
@@ -31,6 +36,10 @@ def create_payment_api(
     service_factory: Callable[[], PaymentSimulationService] | None = None,
     invoice_service: InvoiceService | None = None,
     invoice_service_factory: Callable[[], InvoiceService] | None = None,
+    dashboard_repository: DashboardRepository | None = None,
+    dashboard_repository_factory: Callable[[], DashboardRepository] | None = None,
+    auth_service: AuthService | None = None,
+    auth_service_factory: Callable[[], AuthService] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Vyapaar Agent Payments", docs_url=None, redoc_url=None)
     app.state.payment_service = payment_service
@@ -39,6 +48,12 @@ def create_payment_api(
     app.state.invoice_service_factory = (
         invoice_service_factory or _build_default_invoice_service
     )
+    app.state.dashboard_repository = dashboard_repository
+    app.state.dashboard_repository_factory = (
+        dashboard_repository_factory or _build_default_dashboard_repository
+    )
+    app.state.auth_service = auth_service
+    app.state.auth_service_factory = auth_service_factory or _build_default_auth_service
 
     @app.middleware("http")
     async def assign_request_id(request: Request, call_next):
@@ -63,10 +78,37 @@ def create_payment_api(
             app.state.invoice_service = service
         return service
 
+    def get_dashboard_repository() -> DashboardRepository:
+        repo = app.state.dashboard_repository
+        if repo is None:
+            repo = app.state.dashboard_repository_factory()
+            app.state.dashboard_repository = repo
+        return repo
+
+    def get_auth_service() -> AuthService:
+        service = app.state.auth_service
+        if service is None:
+            service = app.state.auth_service_factory()
+            app.state.auth_service = service
+        return service
+
     @app.exception_handler(PaymentSimulationError)
     async def payment_error_handler(
         request: Request, error: PaymentSimulationError
     ) -> JSONResponse:
+        return JSONResponse(
+            status_code=error.status_code,
+            content={
+                "error": {
+                    "code": error.code,
+                    "message": str(error),
+                    "request_id": request.state.request_id,
+                }
+            },
+        )
+
+    @app.exception_handler(AuthError)
+    async def auth_error_handler(request: Request, error: AuthError) -> JSONResponse:
         return JSONResponse(
             status_code=error.status_code,
             content={
@@ -169,6 +211,8 @@ def create_payment_api(
         )
 
     app.include_router(create_invoice_router(get_invoice_service))
+    app.include_router(create_auth_router(get_auth_service))
+    app.include_router(create_dashboard_router(get_dashboard_repository, get_auth_service))
     return app
 
 
@@ -182,3 +226,11 @@ def _build_default_invoice_service() -> InvoiceService:
     products = ProductRepository()
     orders = OrderRepository(products)
     return InvoiceService(InvoiceRepository(orders))
+
+
+def _build_default_dashboard_repository() -> DashboardRepository:
+    return DashboardRepository(ProductRepository())
+
+
+def _build_default_auth_service() -> AuthService:
+    return AuthService(AuthRepository(ProductRepository()))

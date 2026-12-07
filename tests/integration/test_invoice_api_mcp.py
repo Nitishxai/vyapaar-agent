@@ -60,7 +60,7 @@ async def test_invoice_routes_mounted_in_local_transport_security_end_to_end(
         ProductCreateInput(
             name="Tea",
             sku="TEA-001",
-            unit_price=12.5,
+            unit_price=12.5, unit="pack",
             stock_quantity=5,
         )
     )

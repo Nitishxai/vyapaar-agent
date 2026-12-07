@@ -118,7 +118,7 @@ def test_valid_finalized_order_generates_valid_pdf_with_disclaimers_and_db_value
         tmp_path, monkeypatch
     )
     products.create(
-        ProductCreateInput(name="Assam Tea", sku="TEA-001", unit_price=125.50, stock_quantity=10)
+        ProductCreateInput(name="Assam Tea", sku="TEA-001", unit_price=125.50, unit="pack", stock_quantity=10)
     )
     order_id, paid = _create_finalized_order(
         orders,
@@ -210,7 +210,7 @@ def test_draft_unpaid_and_failed_orders_cannot_generate_invoice(
         tmp_path, monkeypatch
     )
     products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=50.0, stock_quantity=10)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=50.0, unit="pack", stock_quantity=10)
     )
     order_service = OrderService(
         FixedParser(
@@ -283,7 +283,7 @@ def test_repeated_downloads_do_not_create_duplicate_invoices(
         tmp_path, monkeypatch
     )
     products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=50.0, stock_quantity=10)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=50.0, unit="pack", stock_quantity=10)
     )
     order_id, paid = _create_finalized_order(
         orders,
@@ -345,7 +345,7 @@ def test_pdf_generation_failure_does_not_mutate_business_records(
         tmp_path, monkeypatch
     )
     tea = products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=50.0, stock_quantity=10)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=50.0, unit="pack", stock_quantity=10)
     )
     order_id, paid = _create_finalized_order(
         orders,
@@ -411,7 +411,7 @@ async def test_invoice_http_endpoints_enforce_auth_ownership_and_headers(
         tmp_path, monkeypatch
     )
     products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=50.0, stock_quantity=10)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=50.0, unit="pack", stock_quantity=10)
     )
     order_1, paid_1 = _create_finalized_order(
         orders,
@@ -542,7 +542,7 @@ def test_expired_invoice_token_is_rejected_and_concurrent_issuance_is_unique(
         tmp_path, monkeypatch
     )
     products.create(
-        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=50.0, stock_quantity=10)
+        ProductCreateInput(name="Tea", sku="TEA-001", unit_price=50.0, unit="pack", stock_quantity=10)
     )
     order_id, paid = _create_finalized_order(
         orders,

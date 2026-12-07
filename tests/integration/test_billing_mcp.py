@@ -54,6 +54,7 @@ async def test_billing_tools_use_shared_service_and_preserve_f06_reservations(
             name="Tea",
             sku="TEA-001",
             unit_price=1.23,
+            unit="pack",
             stock_quantity=3,
         )
     )
@@ -136,6 +137,7 @@ async def test_payment_rest_routes_are_mounted_inside_local_transport_security(
             name="Tea",
             sku="TEA-001",
             unit_price=1.23,
+            unit="pack",
             stock_quantity=3,
         )
     )
