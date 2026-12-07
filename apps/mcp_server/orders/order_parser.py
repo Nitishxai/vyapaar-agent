@@ -69,6 +69,11 @@ JSON: {"items":[{"product_text":"chai","quantity_text":"do","unit_text":null},{"
 Order: Bhai 2 Maggi aur Parle-G de do.
 JSON: {"items":[]}"""
 
+_REQUEST_VERB_NON_UNITS = frozenset(
+    {"dedo", "de do", "chahiye", "chaahiye", "dena", "bhejo", "laao", "lao"}
+)
+
+
 WORD_BOUNDARY_BEFORE = r"(?<![\w\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962-\u0963])"
 WORD_BOUNDARY_AFTER = r"(?![\w\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962-\u0963])"
 
@@ -146,6 +151,30 @@ def _phrase_spans(text: str, phrase: str) -> list[tuple[int, int]]:
         (match.start(), match.end())
         for match in re.finditer(pattern, text, flags=re.IGNORECASE | re.UNICODE)
     ]
+
+
+
+def _spelling_key(value: str) -> str:
+    return re.sub(r"([a-z])\1+", r"\1", value.casefold())
+
+
+def _resolve_verbatim_product_text(order_text: str, product_text: str) -> str:
+    if _contains_verbatim(order_text, product_text):
+        return product_text
+    cleaned = product_text.strip()
+    if " " in cleaned or len(cleaned) < 4 or not cleaned.isascii():
+        return product_text
+    target_key = _spelling_key(cleaned)
+    matches: list[str] = []
+    for raw_tok in re.findall(r"[A-Za-z][A-Za-z0-9._-]{3,}", order_text):
+        low = raw_tok.casefold()
+        if low in _REQUEST_VERB_NON_UNITS or low in {"please", "mujhe", "bhai", "packs", "pack", "piece", "pieces"}:
+            continue
+        if _spelling_key(low) == target_key:
+            matches.append(raw_tok)
+    if len({m.casefold() for m in matches}) == 1 and matches:
+        return matches[0]
+    return product_text
 
 
 def _order_clauses(text: str) -> list[tuple[int, int]]:
@@ -326,6 +355,11 @@ def _has_unrecognized_unit_evidence(
         "per",
         "de",
         "do",
+        "dedo",
+        "dena",
+        "bhejo",
+        "laao",
+        "lao",
         "bhej",
         "bhejna",
         "chahiye",
@@ -553,19 +587,35 @@ class OllamaOrderParser:
         parsed_items: list[ParsedOrderItem] = []
         used_quantity_spans: set[tuple[int, int]] = set()
         used_unit_spans: set[tuple[int, int]] = set()
-        all_products = [item.product_text for item in draft.items]
-        for item in draft.items:
+        resolved_products = [
+            _resolve_verbatim_product_text(order.order_text, item.product_text)
+            for item in draft.items
+        ]
+        all_products = resolved_products
+        for item, resolved_product in zip(draft.items, resolved_products):
+            product_folded = " ".join(
+                unicodedata.normalize("NFKC", resolved_product).strip().casefold().split()
+            )
+            if product_folded in _REQUEST_VERB_NON_UNITS:
+                return _needs_clarification()
+            effective_unit_text = item.unit_text
+            if effective_unit_text is not None:
+                unit_folded = " ".join(
+                    unicodedata.normalize("NFKC", effective_unit_text).strip().casefold().split()
+                )
+                if unit_folded in _REQUEST_VERB_NON_UNITS:
+                    effective_unit_text = None
             quantity = parse_explicit_quantity(item.quantity_text)
             quantity_span = _associated_quantity_span(
                 order.order_text,
-                item.product_text,
+                resolved_product,
                 item.quantity_text,
                 all_products,
             )
             if (
                 quantity is None
                 or quantity <= 0
-                or not _contains_verbatim(order.order_text, item.product_text)
+                or not _contains_verbatim(order.order_text, resolved_product)
                 or quantity_span is None
                 or quantity_span in used_quantity_spans
             ):
@@ -573,7 +623,7 @@ class OllamaOrderParser:
 
             product_span = _associated_product_span(
                 order.order_text,
-                item.product_text,
+                resolved_product,
                 quantity_span,
                 all_products,
             )
@@ -582,10 +632,10 @@ class OllamaOrderParser:
             ):
                 return _needs_clarification()
 
-            if item.unit_text is None:
+            if effective_unit_text is None:
                 unit_candidates = _unit_association_candidates(
                     order.order_text,
-                    item.product_text,
+                    resolved_product,
                     quantity_span,
                     all_products,
                 )
@@ -595,13 +645,13 @@ class OllamaOrderParser:
                 unit_evidence = None
                 unit_span = None
             else:
-                unit = _normalize_unit(item.unit_text)
+                unit = _normalize_unit(effective_unit_text)
                 unit_span = (
                     _associated_unit_span(
                         order.order_text,
-                        item.product_text,
+                        resolved_product,
                         quantity_span,
-                        item.unit_text,
+                        effective_unit_text,
                         all_products,
                     )
                     if unit is not None
@@ -618,7 +668,7 @@ class OllamaOrderParser:
                 used_unit_spans.add(unit_span)
             parsed_items.append(
                 ParsedOrderItem(
-                    product_name=item.product_text.strip(),
+                    product_name=resolved_product.strip(),
                     quantity=quantity,
                     product_evidence=order.order_text[
                         product_span[0] : product_span[1]

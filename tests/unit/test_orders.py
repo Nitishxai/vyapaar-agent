@@ -620,3 +620,57 @@ def test_confirmation_database_failure_rolls_back_all_reservations(tmp_path) -> 
     assert products.get(coffee_id).stock_quantity == 10
     assert orders.reservations_for_order(order.order_id) == []
     assert orders.get_order(order.order_id).status == "draft"
+
+
+def test_create_order_draft_matches_safe_spelling_variant_and_rejects_unknown(
+    tmp_path,
+) -> None:
+    from uuid import uuid4
+
+    products = ProductRepository(tmp_path / "spelling.sqlite3")
+    products.create(
+        ProductCreateInput(
+            name="Maggi",
+            sku="MAGGI-1",
+            unit_price=14.0,
+            stock_quantity=20,
+            unit="pack",
+        )
+    )
+    orders = OrderRepository(products)
+
+    draft = orders.create_order_draft(
+        items=[
+            ParsedOrderItem(
+                product_name="maagi",
+                quantity=2,
+                product_evidence="maagi",
+                quantity_evidence="2",
+                unit=None,
+                unit_evidence=None,
+            )
+        ],
+        idempotency_key=uuid4(),
+        request_hash="spell-1",
+    )
+    assert draft.status == "draft"
+    assert draft.order is not None
+    assert draft.order.items[0].product_name == "Maggi"
+    assert draft.order.total_paise == 2800
+
+    unknown = orders.create_order_draft(
+        items=[
+            ParsedOrderItem(
+                product_name="unknownproduct",
+                quantity=2,
+                product_evidence="unknownproduct",
+                quantity_evidence="2",
+                unit=None,
+                unit_evidence=None,
+            )
+        ],
+        idempotency_key=uuid4(),
+        request_hash="spell-2",
+    )
+    assert unknown.status == "needs_clarification"
+    assert unknown.order is None

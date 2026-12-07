@@ -276,4 +276,42 @@ describe('OwnerDashboardPage', () => {
 
     expect(await screen.findByText('₹50.00')).toBeInTheDocument()
   })
+
+
+  it('invokes fetch without illegal Window receiver binding in auth, dashboard, and payment clients', async () => {
+    const { HttpOwnerAuthApi } = await import('../lib/authApi')
+    const { HttpOwnerDashboardApi } = await import('../lib/dashboardApi')
+    const { HttpPaymentApi } = await import('../lib/paymentApi')
+
+    const originalFetch = globalThis.fetch
+    const strictFetch = function (
+      this: unknown,
+      _input: RequestInfo | URL,
+      _init?: RequestInit,
+    ): Promise<Response> {
+      if (this !== globalThis && this !== undefined) {
+        throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation")
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ authenticated: false }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+    } as typeof fetch
+
+    globalThis.fetch = strictFetch
+    try {
+      const auth = new HttpOwnerAuthApi()
+      await expect(auth.getSession()).resolves.toBeNull()
+
+      const dash = new HttpOwnerDashboardApi()
+      await expect(dash.getSummary()).rejects.toThrow()
+
+      const pay = new HttpPaymentApi()
+      await expect(pay.getSimulatedPayment(1)).rejects.toThrow()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 })

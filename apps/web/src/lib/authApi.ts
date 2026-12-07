@@ -57,8 +57,10 @@ export class HttpOwnerAuthApi implements OwnerAuthApi {
   private readonly fetchImpl: typeof fetch
   private csrfToken: string | null = null
 
-  constructor(fetchImpl: typeof fetch = globalThis.fetch) {
-    this.fetchImpl = fetchImpl
+  constructor(fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args)) {
+    this.fetchImpl = fetchImpl === globalThis.fetch
+      ? (...args) => globalThis.fetch(...args)
+      : fetchImpl
   }
 
   private currentCsrf(): string | null {
@@ -66,7 +68,7 @@ export class HttpOwnerAuthApi implements OwnerAuthApi {
   }
 
   async getSession(): Promise<OwnerSession | null> {
-    const response = await this.fetchImpl('/api/auth/session', {
+    const response = await ((...args: Parameters<typeof fetch>) => { const fn = this.fetchImpl; return fn(...args) })('/api/auth/session', {
       method: 'GET',
       credentials: 'same-origin',
       cache: 'no-store',
@@ -78,7 +80,7 @@ export class HttpOwnerAuthApi implements OwnerAuthApi {
   }
 
   async login(username: string, password: string): Promise<OwnerSession> {
-    const response = await this.fetchImpl('/api/auth/login', {
+    const response = await ((...args: Parameters<typeof fetch>) => { const fn = this.fetchImpl; return fn(...args) })('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
@@ -93,7 +95,7 @@ export class HttpOwnerAuthApi implements OwnerAuthApi {
 
   async logout(): Promise<void> {
     const csrf = this.currentCsrf()
-    const response = await this.fetchImpl('/api/auth/logout', {
+    const response = await ((...args: Parameters<typeof fetch>) => { const fn = this.fetchImpl; return fn(...args) })('/api/auth/logout', {
       method: 'POST',
       headers: csrf ? { 'X-CSRF-Token': csrf } : {},
       credentials: 'same-origin',
@@ -107,7 +109,7 @@ export class HttpOwnerAuthApi implements OwnerAuthApi {
 
   async revokeAllSessions(): Promise<void> {
     const csrf = this.currentCsrf()
-    const response = await this.fetchImpl('/api/auth/revoke-all', {
+    const response = await ((...args: Parameters<typeof fetch>) => { const fn = this.fetchImpl; return fn(...args) })('/api/auth/revoke-all', {
       method: 'POST',
       headers: csrf ? { 'X-CSRF-Token': csrf } : {},
       credentials: 'same-origin',

@@ -41,8 +41,10 @@ function errorFromResponse(value: unknown): PaymentApiError {
 export class HttpPaymentApi implements PaymentSimulationApi {
   private readonly fetchImpl: typeof fetch
 
-  constructor(fetchImpl: typeof fetch = globalThis.fetch) {
-    this.fetchImpl = fetchImpl
+  constructor(fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args)) {
+    this.fetchImpl = fetchImpl === globalThis.fetch
+      ? (...args) => globalThis.fetch(...args)
+      : fetchImpl
   }
 
   async createSimulatedPayment(
@@ -88,7 +90,7 @@ export class HttpPaymentApi implements PaymentSimulationApi {
   ): Promise<InvoiceMetadata> {
     let response: Response
     try {
-      response = await this.fetchImpl(`/api/orders/${orderId}/invoice`, {
+      response = await ((...args: Parameters<typeof fetch>) => { const fn = this.fetchImpl; return fn(...args) })(`/api/orders/${orderId}/invoice`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
@@ -136,7 +138,7 @@ export class HttpPaymentApi implements PaymentSimulationApi {
   ): Promise<{ blob: Blob; filename: string }> {
     let response: Response
     try {
-      response = await this.fetchImpl(`/api/orders/${orderId}/invoice/download`, {
+      response = await ((...args: Parameters<typeof fetch>) => { const fn = this.fetchImpl; return fn(...args) })(`/api/orders/${orderId}/invoice/download`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${accessToken}` },
         credentials: 'same-origin',
@@ -180,7 +182,7 @@ export class HttpPaymentApi implements PaymentSimulationApi {
   ): Promise<SimulatedPaymentSession> {
     let response: Response
     try {
-      response = await this.fetchImpl(path, { ...init, credentials: 'same-origin' })
+      response = await ((...args: Parameters<typeof fetch>) => { const fn = this.fetchImpl; return fn(...args) })(path, { ...init, credentials: 'same-origin' })
     } catch {
       throw new PaymentApiError(
         'PAYMENT_SERVICE_UNAVAILABLE',

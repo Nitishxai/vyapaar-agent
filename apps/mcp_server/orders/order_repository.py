@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import sqlite3
 import unicodedata
 from contextlib import contextmanager
@@ -122,6 +123,32 @@ class OrderRepository:
     def _normalize_product_name(value: str) -> str:
         normalized = unicodedata.normalize("NFKC", value)
         return " ".join(normalized.split()).casefold()
+
+    @staticmethod
+    def _spelling_variant_key(value: str) -> str:
+        return re.sub(r"([a-z])\1+", r"\1", value)
+
+    @staticmethod
+    def _edit_distance_at_most_one(left: str, right: str) -> bool:
+        if left == right:
+            return True
+        if abs(len(left) - len(right)) > 1:
+            return False
+        if len(left) == len(right):
+            diffs = sum(1 for a, b in zip(left, right) if a != b)
+            return diffs == 1
+        shorter, longer = (left, right) if len(left) < len(right) else (right, left)
+        i = j = diffs = 0
+        while i < len(shorter) and j < len(longer):
+            if shorter[i] == longer[j]:
+                i += 1
+                j += 1
+            else:
+                diffs += 1
+                if diffs > 1:
+                    return False
+                j += 1
+        return True
 
     @staticmethod
     def _price_in_paise(value: object) -> int:
@@ -295,6 +322,20 @@ class OrderRepository:
                     for row, names in normalized_catalogue
                     if requested_name in names
                 ]
+                if not matches and len(requested_name) >= 4 and requested_name.isascii():
+                    req_key = self._spelling_variant_key(requested_name)
+                    matches = [
+                        row
+                        for row, names in normalized_catalogue
+                        if any(
+                            len(name) >= 4 and name.isascii()
+                            and (
+                                self._spelling_variant_key(name) == req_key
+                                or self._edit_distance_at_most_one(requested_name, name)
+                            )
+                            for name in names
+                        )
+                    ]
                 if not matches:
                     unresolved.append(
                         UnresolvedProductOutput(

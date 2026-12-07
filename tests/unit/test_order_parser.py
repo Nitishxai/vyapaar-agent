@@ -681,3 +681,50 @@ def test_order_schemas_reject_blank_text_and_partial_output() -> None:
             }],
             message="clarify",
         )
+
+
+def test_parser_accepts_dedo_suffix_and_recovers_verbatim_spelling_variant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_model_response(
+        monkeypatch,
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "product_text": "Maggi",
+                        "quantity_text": "2",
+                        "unit_text": "de do",
+                    }
+                ]
+            }
+        ),
+    )
+    parsed = OllamaOrderParser().parse(OrderInput(order_text="2 maagi dedo"))
+    assert parsed.status == "parsed"
+    assert len(parsed.items) == 1
+    assert parsed.items[0].product_name == "maagi"
+    assert parsed.items[0].quantity == 2
+    assert parsed.items[0].unit is None
+
+
+def test_parser_rejects_request_verb_as_product_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_model_response(
+        monkeypatch,
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "product_text": "dedo",
+                        "quantity_text": "2",
+                        "unit_text": None,
+                    }
+                ]
+            }
+        ),
+    )
+    parsed = OllamaOrderParser().parse(OrderInput(order_text="2 unknownproduct dedo"))
+    assert parsed.status == "needs_clarification"
+    assert parsed.items == []

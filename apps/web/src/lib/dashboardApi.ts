@@ -19,8 +19,10 @@ export class DashboardApiError extends Error {
 export class HttpOwnerDashboardApi implements OwnerDashboardApi {
   private readonly fetchImpl: typeof fetch
 
-  constructor(fetchImpl: typeof fetch = globalThis.fetch) {
-    this.fetchImpl = fetchImpl
+  constructor(fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args)) {
+    this.fetchImpl = fetchImpl === globalThis.fetch
+      ? (...args) => globalThis.fetch(...args)
+      : fetchImpl
   }
 
   async getSummary(): Promise<DashboardSummary> {
@@ -51,7 +53,7 @@ export class HttpOwnerDashboardApi implements OwnerDashboardApi {
   private async getJson<T>(path: string): Promise<T> {
     let response: Response
     try {
-      response = await this.fetchImpl(path, {
+      response = await ((...args: Parameters<typeof fetch>) => { const fn = this.fetchImpl; return fn(...args) })(path, {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
