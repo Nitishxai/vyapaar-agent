@@ -1,5 +1,7 @@
+from collections.abc import Sequence
 import ipaddress
 import json
+import os
 import re
 import unicodedata
 from http.client import HTTPException
@@ -13,6 +15,7 @@ _NO_PROXY_OPENER = build_opener(ProxyHandler({}))
 from nitrostack import injectable
 from pydantic import ValidationError
 
+from apps.mcp_server.inventory.inventory_schemas import ProductOutput
 from apps.mcp_server.orders.order_schemas import (
     OrderDraft,
     OrderParseOutput,
@@ -122,6 +125,17 @@ class OrderParserUnavailableError(RuntimeError):
     """Local Ollama could not complete an order parsing request."""
 
 
+def _is_loopback_host(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    if hostname.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
 def _validate_loopback_url(api_url: str) -> None:
     parsed = urlsplit(api_url)
     if parsed.scheme != "http" or parsed.username or parsed.password:
@@ -132,6 +146,41 @@ def _validate_loopback_url(api_url: str) -> None:
         raise ValueError("Ollama endpoint must use a loopback IP address") from exc
     if not address.is_loopback or parsed.path != "/api/chat":
         raise ValueError("Ollama endpoint must be the local /api/chat endpoint")
+
+
+def _validate_ollama_url(api_url: str, *, allow_non_loopback: bool) -> None:
+    if not allow_non_loopback:
+        _validate_loopback_url(api_url)
+        return
+    parsed = urlsplit(api_url)
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        raise ValueError("Ollama must use an unauthenticated HTTP or HTTPS endpoint")
+    if not parsed.hostname:
+        raise ValueError("Ollama endpoint must specify a hostname")
+    if parsed.path != "/api/chat":
+        raise ValueError("Ollama endpoint path must be /api/chat")
+
+
+def _resolve_ollama_api_url(api_url: str | None) -> tuple[str, bool]:
+    if api_url is not None:
+        _validate_loopback_url(api_url)
+        return api_url, _is_loopback_host(urlsplit(api_url).hostname)
+    env_base = os.environ.get("OLLAMA_BASE_URL", "").strip()
+    if not env_base:
+        _validate_loopback_url(OLLAMA_API_URL)
+        return OLLAMA_API_URL, True
+    normalized = env_base.rstrip("/")
+    if not normalized.endswith("/api/chat"):
+        normalized = f"{normalized}/api/chat"
+    _validate_ollama_url(normalized, allow_non_loopback=True)
+    return normalized, _is_loopback_host(urlsplit(normalized).hostname)
+
+
+def _resolve_ollama_model(model: str | None) -> str:
+    if model is not None and model.strip():
+        return model.strip()
+    env_model = os.environ.get("OLLAMA_MODEL", "").strip()
+    return env_model or OLLAMA_MODEL
 
 
 def _contains_verbatim(text: str, phrase: str) -> bool:
@@ -528,20 +577,222 @@ def _needs_clarification() -> OrderParseOutput:
     )
 
 
+_POLITE_FILLER_TOKENS = frozenset(
+    {
+        "mujhe",
+        "mujhko",
+        "bhai",
+        "please",
+        "plz",
+        "give",
+        "me",
+        "want",
+        "need",
+        "chahiye",
+        "chaahiye",
+        "dedo",
+        "de",
+        "do",
+        "dena",
+        "bhejo",
+        "laao",
+        "lao",
+        "मुझे",
+        "चाहिए",
+        "दे",
+        "दो",
+        "देना",
+        "कृपया",
+    }
+)
+
+
+def _product_candidate_terms(product: ProductOutput) -> list[str]:
+    candidates: list[str] = [product.name, *product.aliases]
+    short_name = re.sub(
+        r"\s+\d+(?:kg|g|l|ml|gm|pack|packs)\b",
+        "",
+        product.name,
+        flags=re.IGNORECASE,
+    ).strip()
+    if short_name and short_name.casefold() != product.name.casefold():
+        candidates.append(short_name)
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for term in sorted(candidates, key=len, reverse=True):
+        cleaned = term.strip()
+        key = cleaned.casefold()
+        if cleaned and key not in seen:
+            seen.add(key)
+            deduped.append(cleaned)
+    return deduped
+
+
+def parse_with_catalogue_fallback(
+    order_text: str,
+    active_products: Sequence[ProductOutput],
+) -> OrderParseOutput:
+    """Deterministically parse explicit product, quantity, and unit clauses against active catalogue items."""
+    if not order_text or not order_text.strip() or not active_products:
+        return _needs_clarification()
+
+    clauses = _order_clauses(order_text)
+    matched_entries: list[tuple[ProductOutput, str, tuple[int, int]]] = []
+    for c_start, c_end in clauses:
+        clause_text = order_text[c_start:c_end]
+        if not clause_text.strip():
+            continue
+
+        clause_matches: list[tuple[ProductOutput, str, tuple[int, int]]] = []
+        for product in active_products:
+            if not product.is_active:
+                continue
+            best_match: tuple[str, tuple[int, int]] | None = None
+            for term in _product_candidate_terms(product):
+                spans = _phrase_spans(clause_text, term)
+                if spans:
+                    s0, s1 = spans[0]
+                    best_match = (clause_text[s0:s1], (c_start + s0, c_start + s1))
+                    break
+            if best_match is not None:
+                clause_matches.append((product, best_match[0], best_match[1]))
+
+        if len(clause_matches) > 1:
+            return _needs_clarification()
+        if not clause_matches:
+            clause_tokens = re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", clause_text.casefold())
+            if any(tok not in _POLITE_FILLER_TOKENS for tok in clause_tokens):
+                return _needs_clarification()
+            continue
+        matched_entries.append(clause_matches[0])
+
+    if not matched_entries:
+        return _needs_clarification()
+
+    all_products = [term for _, term, _ in matched_entries]
+    parsed_items: list[ParsedOrderItem] = []
+    used_quantity_spans: set[tuple[int, int]] = set()
+    used_unit_spans: set[tuple[int, int]] = set()
+    seen_product_ids: set[int] = set()
+
+    for product, matched_term, _ in matched_entries:
+        if product.product_id in seen_product_ids:
+            return _needs_clarification()
+        seen_product_ids.add(product.product_id)
+
+        qty_matches = re.findall(r"\S+", order_text)
+        del qty_matches
+        # Find nearest explicit quantity token in the same clause
+        clause_span = next(
+            (
+                (cs, ce)
+                for cs, ce in clauses
+                if cs <= _[0] and _[1] <= ce
+            ),
+            (0, len(order_text)),
+        )
+        clause_sub = order_text[clause_span[0]:clause_span[1]]
+        quantity_val: int | None = None
+        quantity_text: str | None = None
+        for token_match in re.finditer(r"\S+", clause_sub):
+            raw_tok = token_match.group(0).strip(TOKEN_EDGE_PUNCTUATION)
+            if not raw_tok:
+                continue
+            tok_span = (clause_span[0] + token_match.start(), clause_span[0] + token_match.end())
+            if _is_imperative_de_do(order_text, tok_span):
+                continue
+            q = parse_explicit_quantity(raw_tok)
+            if q is not None and q > 0:
+                if quantity_text is not None:
+                    return _needs_clarification()
+                quantity_val = q
+                quantity_text = raw_tok
+
+        if quantity_val is None or quantity_text is None:
+            return _needs_clarification()
+
+        quantity_span = _associated_quantity_span(
+            order_text,
+            matched_term,
+            quantity_text,
+            all_products,
+        )
+        if quantity_span is None or quantity_span in used_quantity_spans:
+            return _needs_clarification()
+
+        product_span = _associated_product_span(
+            order_text,
+            matched_term,
+            quantity_span,
+            all_products,
+        )
+        if product_span is None or _has_unrecognized_unit_evidence(
+            order_text, quantity_span, product_span
+        ):
+            return _needs_clarification()
+
+        unit_candidates = _unit_association_candidates(
+            order_text,
+            matched_term,
+            quantity_span,
+            all_products,
+        )
+        if len(unit_candidates) > 1:
+            return _needs_clarification()
+        if unit_candidates:
+            unit_span = unit_candidates[0]
+            raw_unit = order_text[unit_span[0]:unit_span[1]]
+            unit = _normalize_unit(raw_unit)
+            if unit is None or unit_span in used_unit_spans:
+                return _needs_clarification()
+            if product.unit and unit != product.unit:
+                return _needs_clarification()
+            unit_evidence: str | None = raw_unit
+            used_unit_spans.add(unit_span)
+        else:
+            unit = None
+            unit_evidence = None
+
+        used_quantity_spans.add(quantity_span)
+        parsed_items.append(
+            ParsedOrderItem(
+                product_name=order_text[product_span[0]:product_span[1]].strip(),
+                quantity=quantity_val,
+                product_evidence=order_text[product_span[0]:product_span[1]],
+                quantity_evidence=order_text[quantity_span[0]:quantity_span[1]],
+                unit=unit,
+                unit_evidence=unit_evidence,
+            )
+        )
+
+    if _has_unmatched_explicit_quantity(order_text, used_quantity_spans) or not parsed_items:
+        return _needs_clarification()
+
+    return OrderParseOutput(
+        status="parsed",
+        items=parsed_items,
+        message="Order details were extracted deterministically from active catalogue matches; verify before use.",
+    )
+
+
 @injectable()
 class OllamaOrderParser:
     def __init__(
         self,
-        api_url: str = OLLAMA_API_URL,
+        api_url: str | None = None,
         timeout_seconds: float = 45,
+        model: str | None = None,
     ) -> None:
-        _validate_loopback_url(api_url)
-        self.api_url = api_url
+        resolved_url, is_loopback = _resolve_ollama_api_url(api_url)
+        self.api_url = resolved_url
         self.timeout_seconds = timeout_seconds
+        self.model = _resolve_ollama_model(model)
+        self._is_loopback = is_loopback
+        self._explicit_api_url = api_url is not None
 
     def _request_model(self, order_text: str) -> bytes:
         payload = {
-            "model": OLLAMA_MODEL,
+            "model": self.model,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": order_text},
@@ -558,14 +809,16 @@ class OllamaOrderParser:
         )
         try:
             open_fn = (
-                _NO_PROXY_OPENER.open if urlopen is _DEFAULT_URLOPEN else urlopen
+                _NO_PROXY_OPENER.open
+                if (self._is_loopback and urlopen is _DEFAULT_URLOPEN)
+                else urlopen
             )
             with open_fn(request, timeout=self.timeout_seconds) as response:
                 return response.read()
         except (HTTPException, URLError, TimeoutError, OSError) as exc:
             raise OrderParserUnavailableError(
                 "Local Ollama is unavailable. Ensure it is running with "
-                f"the {OLLAMA_MODEL} model installed."
+                f"the {self.model} model installed."
             ) from exc
 
     def parse(self, order: OrderInput) -> OrderParseOutput:

@@ -14,6 +14,7 @@ from apps.mcp_server.billing.payment_repository import (
     PaymentRepositoryError,
 )
 from apps.mcp_server.billing.payment_schemas import PaymentSessionOutput
+from apps.mcp_server.system.agent_trace_service import AgentTraceService
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +37,15 @@ class PaymentDatabaseError(PaymentSimulationError):
         )
 
 
-@injectable(deps=[PaymentRepository])
+@injectable(deps=[PaymentRepository, AgentTraceService])
 class PaymentSimulationService:
-    def __init__(self, payments: PaymentRepository) -> None:
+    def __init__(
+        self,
+        payments: PaymentRepository,
+        trace_service: AgentTraceService | None = None,
+    ) -> None:
         self.payments = payments
+        self._trace_service = trace_service
         demo_setting = os.environ.get("VYAPAAR_DEMO_MODE", "false").strip().lower()
         if demo_setting not in {"true", "false"}:
             raise RuntimeError("VYAPAAR_DEMO_MODE must be set to 'true' or 'false'.")
@@ -56,6 +62,13 @@ class PaymentSimulationService:
             raise RuntimeError(
                 "VYAPAAR_PAYMENT_TTL_SECONDS must be between 1 and 86400."
             )
+
+    def _trace(self) -> AgentTraceService:
+        if self._trace_service is None:
+            self._trace_service = AgentTraceService.resolve_for_db(
+                self.payments.database_path
+            )
+        return self._trace_service
 
     @staticmethod
     def _now() -> datetime:
@@ -170,6 +183,18 @@ class PaymentSimulationService:
             logger.exception("Payment session creation failed")
             raise PaymentDatabaseError() from error
 
+        trace = self._trace()
+        trace.emit_business_event(
+            event_type="payment.simulated",
+            entity_type="simulated_payment",
+            entity_id=payment["id"],
+            payload={
+                "payment_id": payment["id"],
+                "order_id": payment["order_id"],
+                "status": payment["status"],
+                "amount_paise": payment["amount_paise"],
+            },
+        )
         return PaymentSessionOutput(
             **payment,
             demo_mode_active=self.demo_mode_active,
@@ -262,6 +287,17 @@ class PaymentSimulationService:
         except sqlite3.Error as error:
             logger.exception("Payment simulation action failed")
             raise PaymentDatabaseError() from error
+        self._trace().emit_business_event(
+            event_type="payment.simulated",
+            entity_type="simulated_payment",
+            entity_id=payment["id"],
+            payload={
+                "payment_id": payment["id"],
+                "order_id": payment["order_id"],
+                "status": payment["status"],
+                "amount_paise": payment["amount_paise"],
+            },
+        )
         return PaymentSessionOutput(
             **payment,
             demo_mode_active=self.demo_mode_active,

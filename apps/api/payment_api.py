@@ -5,8 +5,10 @@ from fastapi import FastAPI, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from apps.api.agent_api import create_agent_router
 from apps.api.auth_api import create_auth_router
 from apps.api.dashboard_api import create_dashboard_router
+from apps.api.demo_api import create_demo_router
 from apps.api.invoice_api import create_invoice_router
 from apps.mcp_server.billing.invoice_repository import InvoiceRepository
 from apps.mcp_server.billing.invoice_service import (
@@ -25,9 +27,12 @@ from apps.mcp_server.billing.payment_service import (
 )
 from apps.mcp_server.inventory.inventory_repository import ProductRepository
 from apps.mcp_server.orders.order_repository import OrderRepository
+from apps.mcp_server.system.agent_trace_repository import AgentTraceRepository
+from apps.mcp_server.system.agent_trace_service import AgentTraceService
 from apps.mcp_server.system.auth_repository import AuthRepository
 from apps.mcp_server.system.auth_service import AuthError, AuthService
 from apps.mcp_server.system.dashboard_repository import DashboardRepository
+from apps.mcp_server.system.demo_service import DemoWorkspaceService
 
 
 def create_payment_api(
@@ -40,6 +45,10 @@ def create_payment_api(
     dashboard_repository_factory: Callable[[], DashboardRepository] | None = None,
     auth_service: AuthService | None = None,
     auth_service_factory: Callable[[], AuthService] | None = None,
+    trace_service: AgentTraceService | None = None,
+    trace_service_factory: Callable[[], AgentTraceService] | None = None,
+    demo_service: DemoWorkspaceService | None = None,
+    demo_service_factory: Callable[[], DemoWorkspaceService] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Vyapaar Agent Payments", docs_url=None, redoc_url=None)
     app.state.payment_service = payment_service
@@ -212,7 +221,27 @@ def create_payment_api(
 
     app.include_router(create_invoice_router(get_invoice_service))
     app.include_router(create_auth_router(get_auth_service))
+    def get_trace_service() -> AgentTraceService:
+        if trace_service is not None:
+            return trace_service
+        if trace_service_factory is not None:
+            return trace_service_factory()
+        return _build_default_trace_service()
+
     app.include_router(create_dashboard_router(get_dashboard_repository, get_auth_service))
+    def get_demo_service() -> DemoWorkspaceService:
+        if demo_service is not None:
+            return demo_service
+        if demo_service_factory is not None:
+            return demo_service_factory()
+        if getattr(app.state, "demo_service", None) is None:
+            app.state.demo_service = DemoWorkspaceService(
+                real_database_path=get_dashboard_repository().database_path
+            )
+        return app.state.demo_service
+
+    app.include_router(create_agent_router(get_trace_service, get_auth_service))
+    app.include_router(create_demo_router(get_demo_service))
     return app
 
 
@@ -234,3 +263,7 @@ def _build_default_dashboard_repository() -> DashboardRepository:
 
 def _build_default_auth_service() -> AuthService:
     return AuthService(AuthRepository(ProductRepository()))
+
+
+def _build_default_trace_service() -> AgentTraceService:
+    return AgentTraceService(AgentTraceRepository(ProductRepository()))

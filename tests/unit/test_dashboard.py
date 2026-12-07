@@ -148,8 +148,8 @@ async def test_dashboard_endpoints_return_real_db_data_and_hide_secrets(
         assert summary["paid_simulated_total_paise"] == 5000
         assert summary["invoices_count"] == 1
         assert summary["pending_approvals_count"] == 1
-        assert summary["capabilities"]["ledger_implemented"] is False
-        assert summary["capabilities"]["customers_table_available"] is False
+        assert summary["capabilities"]["ledger_implemented"] is True
+        assert summary["capabilities"]["customers_table_available"] is True
 
         orders_res = await client.get("/dashboard/orders?status=paid")
         assert orders_res.status_code == 200

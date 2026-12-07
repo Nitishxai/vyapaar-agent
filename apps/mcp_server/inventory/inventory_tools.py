@@ -27,6 +27,7 @@ from apps.mcp_server.inventory.inventory_schemas import (
 from apps.mcp_server.inventory.stock_finalization_service import (
     StockFinalizationService,
 )
+from apps.mcp_server.system.agent_trace_service import AgentTraceService
 from apps.mcp_server.system.auth_service import AuthService
 
 logger = logging.getLogger(__name__)
@@ -43,17 +44,26 @@ def _run_database_operation(operation: Callable[[], Result]) -> Result:
         ) from error
 
 
-@injectable(deps=[ProductRepository, StockFinalizationService, AuthService])
+@injectable(deps=[ProductRepository, StockFinalizationService, AuthService, AgentTraceService])
 class InventoryTools:
     def __init__(
         self,
         products: ProductRepository,
         finalization: StockFinalizationService,
         auth: AuthService,
+        trace_service: AgentTraceService | None = None,
     ) -> None:
         self.products = products
         self.finalization = finalization
         self.auth = auth
+        self._trace_service = trace_service
+
+    def _trace(self) -> AgentTraceService:
+        if self._trace_service is None:
+            self._trace_service = AgentTraceService.resolve_for_db(
+                self.products.database_path
+            )
+        return self._trace_service
 
     @tool(
         name="create_product",
@@ -72,7 +82,26 @@ class InventoryTools:
     ) -> dict:
         self.auth.authorize_mcp_owner(context)
         context.logger.info(f"Creating inventory product with SKU {input.sku}")
-        product = _run_database_operation(lambda: self.products.create(input))
+        trace = self._trace()
+        with trace.trace_run(
+            trigger_source="mcp_tool",
+            operation_name="create_product",
+            actor_type="mcp",
+            actor_id="inventory_tools",
+            correlation_id=getattr(context, "request_id", None),
+        ):
+            with trace.trace_step(
+                step_name="persist_product",
+                component="inventory",
+            ) as step_summary:
+                product = _run_database_operation(lambda: self.products.create(input))
+                step_summary["product_id"] = product.product_id
+            trace.emit_business_event(
+                event_type="inventory.updated",
+                entity_type="product",
+                entity_id=product.product_id,
+                payload={"product_id": product.product_id, "action": "created", "stock_quantity": product.stock_quantity},
+            )
         return product.model_dump(mode="json")
 
     @tool(
@@ -195,9 +224,29 @@ class InventoryTools:
         self, input: ProductUpdateInput, context: ExecutionContext
     ) -> dict:
         self.auth.authorize_mcp_owner(context)
-        product = _run_database_operation(lambda: self.products.update(input))
-        if product is None:
-            raise ValueError(f"Product {input.product_id} not found")
+        trace = self._trace()
+        with trace.trace_run(
+            trigger_source="mcp_tool",
+            operation_name="update_product",
+            actor_type="mcp",
+            actor_id="inventory_tools",
+            correlation_id=getattr(context, "request_id", None),
+            metadata={"product_id": input.product_id},
+        ):
+            with trace.trace_step(
+                step_name="update_product",
+                component="inventory",
+                summary={"product_id": input.product_id},
+            ):
+                product = _run_database_operation(lambda: self.products.update(input))
+                if product is None:
+                    raise ValueError(f"Product {input.product_id} not found")
+            trace.emit_business_event(
+                event_type="inventory.updated",
+                entity_type="product",
+                entity_id=product.product_id,
+                payload={"product_id": product.product_id, "action": "updated", "stock_quantity": product.stock_quantity},
+            )
         return product.model_dump(mode="json")
 
     @tool(
@@ -216,11 +265,31 @@ class InventoryTools:
         self, input: DeleteProductInput, context: ExecutionContext
     ) -> dict:
         self.auth.authorize_mcp_owner(context)
-        found, deactivated = _run_database_operation(
-            lambda: self.products.delete_or_deactivate(input.product_id)
-        )
-        if not found:
-            raise ValueError(f"Product {input.product_id} not found")
+        trace = self._trace()
+        with trace.trace_run(
+            trigger_source="mcp_tool",
+            operation_name="delete_product",
+            actor_type="mcp",
+            actor_id="inventory_tools",
+            correlation_id=getattr(context, "request_id", None),
+            metadata={"product_id": input.product_id},
+        ):
+            with trace.trace_step(
+                step_name="delete_product",
+                component="inventory",
+                summary={"product_id": input.product_id},
+            ):
+                found, deactivated = _run_database_operation(
+                    lambda: self.products.delete_or_deactivate(input.product_id)
+                )
+                if not found:
+                    raise ValueError(f"Product {input.product_id} not found")
+            trace.emit_business_event(
+                event_type="inventory.updated",
+                entity_type="product",
+                entity_id=input.product_id,
+                payload={"product_id": input.product_id, "action": "deactivated" if deactivated else "deleted"},
+            )
         return DeleteProductOutput(
             deleted=True, product_id=input.product_id, deactivated=deactivated
         ).model_dump(mode="json")
@@ -248,12 +317,21 @@ class InventoryTools:
             f"Finalizing stock deduction for order {input.order_id} "
             f"and payment {input.payment_id}"
         )
-        result = await asyncio.to_thread(
-            lambda: self.finalization.confirm_stock_deduction(
-                order_id=input.order_id,
-                payment_id=input.payment_id,
+        def _run() -> object:
+            with self._trace().trace_run(
+                trigger_source="mcp_tool",
+                operation_name="confirm_stock_deduction",
                 actor_type="mcp",
                 actor_id="inventory_tools",
-            )
-        )
+                correlation_id=getattr(context, "request_id", None),
+                metadata={"order_id": input.order_id, "payment_id": input.payment_id},
+            ):
+                return self.finalization.confirm_stock_deduction(
+                    order_id=input.order_id,
+                    payment_id=input.payment_id,
+                    actor_type="mcp",
+                    actor_id="inventory_tools",
+                )
+
+        result = await asyncio.to_thread(_run)
         return result.model_dump(mode="json")

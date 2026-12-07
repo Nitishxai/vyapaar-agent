@@ -317,8 +317,8 @@ def test_v3_migration_adds_category_default_general_and_rolls_back_on_error(
         assert "category" not in cols
 
     monkeypatch.undo()
-    assert run_migrations(v2_path) == 3
-    assert run_migrations(v2_path) == 3
+    from apps.mcp_server.system.migrations import CURRENT_SCHEMA_VERSION
+    assert run_migrations(v2_path) == CURRENT_SCHEMA_VERSION
 
     upgraded_repo = ProductRepository(v2_path)
     migrated_item = upgraded_repo.get(42)

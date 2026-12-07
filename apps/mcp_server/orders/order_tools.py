@@ -4,10 +4,15 @@ import sqlite3
 from collections.abc import Callable
 from typing import TypeVar
 
+from apps.mcp_server.inventory.inventory_repository import ProductRepository
 from nitrostack import ExecutionContext, injectable, tool
 from nitrostack.core.decorators import ToolAnnotations
 
-from apps.mcp_server.orders.order_parser import OllamaOrderParser
+from apps.mcp_server.orders.order_parser import (
+    OllamaOrderParser,
+    OrderParserUnavailableError,
+    parse_with_catalogue_fallback,
+)
 from apps.mcp_server.orders.order_schemas import (
     ConfirmOrderInput,
     CreateOrderDraftInput,
@@ -20,6 +25,7 @@ from apps.mcp_server.orders.order_schemas import (
     ReleaseOrderReservationInput,
 )
 from apps.mcp_server.orders.order_service import OrderService
+from apps.mcp_server.system.agent_trace_service import AgentTraceService
 
 logger = logging.getLogger(__name__)
 Result = TypeVar("Result")
@@ -35,11 +41,24 @@ def _run_database_operation(operation: Callable[[], Result]) -> Result:
         ) from error
 
 
-@injectable(deps=[OllamaOrderParser, OrderService])
+@injectable(deps=[OllamaOrderParser, OrderService, AgentTraceService])
 class OrderTools:
-    def __init__(self, parser: OllamaOrderParser, orders: OrderService) -> None:
+    def __init__(
+        self,
+        parser: OllamaOrderParser,
+        orders: OrderService,
+        trace_service: AgentTraceService | None = None,
+    ) -> None:
         self.parser = parser
         self.orders = orders
+        self._trace_service = trace_service
+
+    def _trace(self) -> AgentTraceService:
+        if self._trace_service is None:
+            self._trace_service = AgentTraceService.resolve_for_db(
+                self.orders.orders.database_path
+            )
+        return self._trace_service
 
     @tool(
         name="create_order_draft",
@@ -61,11 +80,19 @@ class OrderTools:
         self, input: CreateOrderDraftInput, context: ExecutionContext
     ) -> dict:
         context.logger.info("Creating a catalogue-priced order draft")
-        result = await asyncio.to_thread(
-            lambda: _run_database_operation(
-                lambda: self.orders.create_order_draft(input)
-            )
-        )
+        def _run() -> object:
+            with self._trace().trace_run(
+                trigger_source="mcp_tool",
+                operation_name="create_order_draft",
+                actor_type="mcp",
+                actor_id="order_tools",
+                correlation_id=getattr(context, "request_id", None),
+            ):
+                return _run_database_operation(
+                    lambda: self.orders.create_order_draft(input)
+                )
+
+        result = await asyncio.to_thread(_run)
         return result.model_dump(mode="json")
 
     @tool(
@@ -105,9 +132,17 @@ class OrderTools:
         self, input: ConfirmOrderInput, context: ExecutionContext
     ) -> dict:
         context.logger.info(f"Confirming order {input.order_id}")
-        result = _run_database_operation(
-            lambda: self.orders.confirm_order(input)
-        )
+        with self._trace().trace_run(
+            trigger_source="mcp_tool",
+            operation_name="confirm_order",
+            actor_type="mcp",
+            actor_id="order_tools",
+            correlation_id=getattr(context, "request_id", None),
+            metadata={"order_id": input.order_id},
+        ):
+            result = _run_database_operation(
+                lambda: self.orders.confirm_order(input)
+            )
         return result.model_dump(mode="json")
 
     @tool(
@@ -130,9 +165,17 @@ class OrderTools:
         self, input: ReleaseOrderReservationInput, context: ExecutionContext
     ) -> dict:
         context.logger.info(f"Releasing reservation for order {input.order_id}")
-        result = _run_database_operation(
-            lambda: self.orders.release_order_reservation(input)
-        )
+        with self._trace().trace_run(
+            trigger_source="mcp_tool",
+            operation_name="release_order_reservation",
+            actor_type="mcp",
+            actor_id="order_tools",
+            correlation_id=getattr(context, "request_id", None),
+            metadata={"order_id": input.order_id},
+        ):
+            result = _run_database_operation(
+                lambda: self.orders.release_order_reservation(input)
+            )
         return result.model_dump(mode="json")
 
     @tool(
@@ -154,5 +197,34 @@ class OrderTools:
         self, input: OrderInput, context: ExecutionContext
     ) -> dict:
         context.logger.info("Parsing customer order with local Ollama")
-        result = await asyncio.to_thread(self.parser.parse, input)
+        def _run() -> object:
+            trace = self._trace()
+            with trace.trace_run(
+                trigger_source="mcp_tool",
+                operation_name="parse_customer_order",
+                actor_type="mcp",
+                actor_id="order_tools",
+                correlation_id=getattr(context, "request_id", None),
+            ):
+                with trace.trace_step(
+                    step_name="ollama_parse_order",
+                    component="ollama_parser",
+                ) as step_summary:
+                    try:
+                        parsed = self.parser.parse(input)
+                    except OrderParserUnavailableError:
+                        if getattr(self.parser, '_explicit_api_url', False):
+                            raise
+                        active_products = ProductRepository(
+                            self.orders.orders.database_path
+                        ).list_products(include_inactive=False)
+                        parsed = parse_with_catalogue_fallback(
+                            input.order_text, active_products
+                        )
+                        step_summary["fallback_used"] = True
+                    step_summary["parse_status"] = parsed.status
+                    step_summary["item_count"] = len(parsed.items)
+                    return parsed
+
+        result = await asyncio.to_thread(_run)
         return result.model_dump(mode="json")

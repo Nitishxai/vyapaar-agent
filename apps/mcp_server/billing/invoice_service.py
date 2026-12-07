@@ -15,6 +15,7 @@ from apps.mcp_server.billing.invoice_repository import (
     InvoiceRepositoryError,
 )
 from apps.mcp_server.billing.invoice_schemas import InvoiceMetadataOutput
+from apps.mcp_server.system.agent_trace_service import AgentTraceService
 
 logger = logging.getLogger(__name__)
 
@@ -46,10 +47,15 @@ class InvoicePdfGenerationError(InvoiceServiceError):
         )
 
 
-@injectable(deps=[InvoiceRepository])
+@injectable(deps=[InvoiceRepository, AgentTraceService])
 class InvoiceService:
-    def __init__(self, repository: InvoiceRepository) -> None:
+    def __init__(
+        self,
+        repository: InvoiceRepository,
+        trace_service: AgentTraceService | None = None,
+    ) -> None:
         self.repository = repository
+        self._trace_service = trace_service
         ttl_setting = os.environ.get("VYAPAAR_INVOICE_TOKEN_TTL_SECONDS", "900")
         try:
             self.token_ttl_seconds = int(ttl_setting)
@@ -61,6 +67,13 @@ class InvoiceService:
             raise RuntimeError(
                 "VYAPAAR_INVOICE_TOKEN_TTL_SECONDS must be between 1 and 86400."
             )
+
+    def _trace(self) -> AgentTraceService:
+        if self._trace_service is None:
+            self._trace_service = AgentTraceService.resolve_for_db(
+                self.repository.database_path
+            )
+        return self._trace_service
 
     @staticmethod
     def _now() -> datetime:
@@ -141,6 +154,17 @@ class InvoiceService:
                 actor_id=actor_id,
                 request_id=req_id,
                 now=now.isoformat(),
+            )
+            self._trace().emit_business_event(
+                event_type="invoice.generated",
+                entity_type="invoice",
+                entity_id=metadata.invoice_id,
+                payload={
+                    "invoice_id": metadata.invoice_id,
+                    "invoice_number": metadata.invoice_number,
+                    "order_id": metadata.order_id,
+                    "total_paise": metadata.total_paise,
+                },
             )
             return metadata.model_copy(update={"invoice_access_token": access_token})
         except InvoiceRepositoryError as error:

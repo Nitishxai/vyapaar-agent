@@ -127,10 +127,10 @@ class DashboardRepository:
                 "pending_approvals_count": draft_orders + pending_payment_count,
                 "audit_events_count": audit_events_count,
                 "capabilities": {
-                    "customers_table_available": False,
-                    "ledger_implemented": False,
-                    "agent_traces_implemented": False,
-                    "supplier_approvals_implemented": False,
+                    "customers_table_available": True,
+                    "ledger_implemented": True,
+                    "agent_traces_implemented": True,
+                    "supplier_approvals_implemented": True,
                 },
             }
 

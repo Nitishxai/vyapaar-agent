@@ -129,3 +129,31 @@ Payment simulation does not alter the order state, inventory quantities, or
 stock reservations. F08 owns stock finalization. A simulated-success payment
 prevents the F06 reservation-release operation; failed or expired sessions do
 not deduct stock.
+
+
+## Agent Trace and Live Events (F11)
+
+All endpoints require an authenticated owner session cookie (`vyapaar_owner_session`).
+
+- `GET /api/agent/runs?limit=50&status=` — List persisted `agent_runs` ordered by `started_at DESC`.
+- `GET /api/agent/runs/{run_id}` — Return run metadata and ordered `agent_steps`.
+- `GET /api/events?since_seq=0` — Server-Sent Events (`text/event-stream`) streaming `agent.run.started`, `agent.step.started`, `agent.step.completed`, `agent.run.completed`, `agent.run.failed`, `order.updated`, `inventory.updated`, `payment.simulated`, and `invoice.generated`. Supports `Last-Event-ID` / `since_seq` SQLite replay without duplicates and closes on session expiry or revocation.
+
+## Supplier Reorder & Approvals (F12)
+
+- `GET /api/dashboard/approvals` — Owner-authorized. Returns low-stock reorder recommendations and persisted `supplier_reorders` (marking expired pending drafts).
+- `POST /api/dashboard/approvals` — Owner-authorized + `X-CSRF-Token`. Creates a `pending_approval` purchase order draft with idempotency key and duplicate-pending protection. Never auto-purchases or sends external messages.
+- `POST /api/dashboard/approvals/{reorder_id}/decide` — Owner-authorized + `X-CSRF-Token`. Atomically transitions a non-expired `pending_approval` draft to `approved` or `rejected`.
+
+## Customer Udhaar & Credit Ledger (F13)
+
+- `GET /api/dashboard/customers?overdue_only=false` — Owner-authorized. Lists Udhaar customers, credit limits, integer-paise balances, and overdue flags.
+- `POST /api/dashboard/customers` — Owner-authorized + `X-CSRF-Token`. Registers an Udhaar customer with a non-negative integer-paise credit limit.
+- `GET /api/dashboard/ledger?customer_id=&limit=100` — Owner-authorized. Lists Udhaar ledger entries.
+- `POST /api/dashboard/ledger/credit` — Owner-authorized + `X-CSRF-Token`. Records an owner-approved credit debit within the customer's credit limit.
+- `POST /api/dashboard/ledger/repayment` — Owner-authorized + `X-CSRF-Token`. Records a partial or full repayment (`<= outstanding_paise`) and reconciles open debits.
+
+## Daily Business Summary & Business Intelligence (F14)
+
+- `GET /api/dashboard/business-summary` — Owner-authorized. Computes deterministic SQLite + integer-paise metrics across orders, simulated payments, inventory valuation, pending approvals, Udhaar balances, and 7-day daily breakdown.
+- `POST /api/dashboard/business-summary/explain` — Owner-authorized + `X-CSRF-Token`. Optionally asks local Ollama (`llama3.2:3b` at `127.0.0.1:11434`) to summarize the computed metrics, falling back gracefully when Ollama is unavailable.

@@ -69,3 +69,10 @@ The Billing tools and REST routes call the same `PaymentSimulationService`.
 They create only internal simulations; no UPI, bank, payment gateway, or real
 money transfer is involved. `mark_payment_paid` and `mark_payment_failed` are
 available only while server-side `VYAPAAR_DEMO_MODE=true`.
+
+
+### `get_agent_run` (F11)
+
+- **Authorization:** Requires authenticated owner session (`Authorization: Bearer <token>` or session cookie + `X-CSRF-Token`).
+- **Input:** `{ "run_id": "<run_id>" }`
+- **Output:** Persisted `agent_runs` record and ordered `agent_steps` list with safely redacted summaries (no raw customer messages, secrets, or tokens).

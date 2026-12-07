@@ -2,7 +2,7 @@ import sqlite3
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 6
 MAX_SAFE_PAISE = 9_007_199_254_740_991
 
 
@@ -112,6 +112,154 @@ def _migrate_to_v3(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 3")
 
 
+
+def _migrate_to_v4(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_runs (
+            run_id TEXT PRIMARY KEY,
+            correlation_id TEXT NOT NULL UNIQUE,
+            trigger_source TEXT NOT NULL,
+            operation_name TEXT NOT NULL,
+            actor_type TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed')),
+            error_code TEXT,
+            error_summary TEXT,
+            started_at TEXT NOT NULL,
+            completed_at TEXT,
+            duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_steps (
+            step_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL REFERENCES agent_runs(run_id) ON DELETE CASCADE,
+            step_seq INTEGER NOT NULL CHECK (step_seq > 0),
+            step_name TEXT NOT NULL,
+            component TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed')),
+            summary_json TEXT NOT NULL DEFAULT '{}',
+            error_code TEXT,
+            error_summary TEXT,
+            started_at TEXT NOT NULL,
+            completed_at TEXT,
+            duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0),
+            UNIQUE (run_id, step_seq)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS stream_events (
+            event_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            run_id TEXT REFERENCES agent_runs(run_id) ON DELETE SET NULL,
+            step_id INTEGER REFERENCES agent_steps(step_id) ON DELETE SET NULL,
+            entity_type TEXT,
+            entity_id TEXT,
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_runs_started_at ON agent_runs (started_at DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agent_steps_run_seq ON agent_steps (run_id, step_seq)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_stream_events_type ON stream_events (event_type, event_seq)"
+    )
+    connection.execute("PRAGMA user_version = 4")
+
+
+
+def _migrate_to_v5(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS supplier_reorders (
+            reorder_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL REFERENCES products(product_id) ON DELETE RESTRICT,
+            product_name_snapshot TEXT NOT NULL,
+            sku_snapshot TEXT NOT NULL,
+            supplier_name TEXT NOT NULL,
+            current_stock_snapshot INTEGER NOT NULL CHECK (current_stock_snapshot >= 0),
+            low_stock_threshold_snapshot INTEGER NOT NULL CHECK (low_stock_threshold_snapshot >= 0),
+            recommended_qty INTEGER NOT NULL CHECK (recommended_qty > 0),
+            estimated_unit_cost_paise INTEGER NOT NULL
+                CHECK (estimated_unit_cost_paise >= 0 AND estimated_unit_cost_paise <= 9007199254740991),
+            estimated_total_paise INTEGER NOT NULL
+                CHECK (estimated_total_paise >= 0 AND estimated_total_paise <= 9007199254740991),
+            status TEXT NOT NULL CHECK (status IN ('pending_approval', 'approved', 'rejected', 'expired')),
+            idempotency_key TEXT NOT NULL UNIQUE,
+            notes TEXT NOT NULL DEFAULT '',
+            expires_at TEXT NOT NULL,
+            decided_by TEXT,
+            decision_note TEXT,
+            decided_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_supplier_reorders_status ON supplier_reorders (status, created_at DESC)"
+    )
+    connection.execute("PRAGMA user_version = 5")
+
+
+def _migrate_to_v6(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS udhaar_customers (
+            customer_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            phone TEXT NOT NULL DEFAULT '',
+            credit_limit_paise INTEGER NOT NULL DEFAULT 0
+                CHECK (credit_limit_paise >= 0 AND credit_limit_paise <= 9007199254740991),
+            outstanding_paise INTEGER NOT NULL DEFAULT 0
+                CHECK (outstanding_paise >= 0 AND outstanding_paise <= 9007199254740991),
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS udhaar_ledger_entries (
+            entry_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id INTEGER NOT NULL REFERENCES udhaar_customers(customer_id) ON DELETE RESTRICT,
+            order_id INTEGER REFERENCES orders(order_id) ON DELETE RESTRICT,
+            entry_type TEXT NOT NULL CHECK (entry_type IN ('debit', 'repayment', 'adjustment')),
+            amount_paise INTEGER NOT NULL
+                CHECK (amount_paise > 0 AND amount_paise <= 9007199254740991),
+            balance_after_paise INTEGER NOT NULL
+                CHECK (balance_after_paise >= 0 AND balance_after_paise <= 9007199254740991),
+            due_date TEXT,
+            repayment_method TEXT,
+            status TEXT NOT NULL CHECK (status IN ('open', 'settled', 'reconciled')),
+            idempotency_key TEXT NOT NULL UNIQUE,
+            approved_by TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_udhaar_entries_customer ON udhaar_ledger_entries (customer_id, created_at DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_udhaar_entries_order ON udhaar_ledger_entries (order_id)"
+    )
+    connection.execute("PRAGMA user_version = 6")
+
+
 def run_migrations(database_path: str | Path) -> int:
     db_path = Path(database_path).expanduser().resolve()
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -134,6 +282,15 @@ def run_migrations(database_path: str | Path) -> int:
             if current_version < 3:
                 _migrate_to_v3(connection)
                 current_version = 3
+            if current_version < 4:
+                _migrate_to_v4(connection)
+                current_version = 4
+            if current_version < 5:
+                _migrate_to_v5(connection)
+                current_version = 5
+            if current_version < 6:
+                _migrate_to_v6(connection)
+                current_version = 6
 
             integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
             if integrity != "ok":

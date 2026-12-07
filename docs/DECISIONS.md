@@ -1,0 +1,7 @@
+# Vyapaar Agent — Architecture & Engineering Decisions
+
+1. **Integer Paise for All Money**: All prices, order totals, simulated payments, supplier reorder estimates, and Udhaar balances are stored as integer paise (`INTEGER CHECK (... >= 0)`) within JavaScript safe integer bounds (`<= 9007199254740991`) to eliminate floating-point drift.
+2. **Local-First AI Boundary**: Customer order parsing and optional Business Intelligence narratives use local Ollama (`llama3.2:3b` on `127.0.0.1:11434`). AI output never supplies prices, stock counts, payment states, or database writes directly; deterministic Python + SQLite enforces all business invariants.
+3. **Serialized SQLite Transactions (`BEGIN IMMEDIATE`)**: Stock reservations, order confirmations, stock finalization, supplier reorder approvals, and Udhaar ledger updates run inside `BEGIN IMMEDIATE` transactions with `PRAGMA foreign_keys = ON`.
+4. **Loopback & Fail-Closed Auth**: Owner mutations (HTTP and MCP) require a valid owner session. HTTP state-changing routes additionally require `X-CSRF-Token`. Sensitive fields (passwords, session tokens, CSRF tokens, raw customer messages, raw tracebacks) are never logged or exposed in `agent_runs` / `agent_steps` or SSE events.
+5. **Honest Capability Flags**: `DashboardRepository.get_summary()` exposes explicit `capabilities` flags so the Owner Dashboard never fabricates placeholder data when a module is unimplemented or unavailable.

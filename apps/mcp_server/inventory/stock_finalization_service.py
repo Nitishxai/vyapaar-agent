@@ -6,6 +6,7 @@ from uuid import uuid4
 from nitrostack import injectable
 
 from apps.mcp_server.inventory.inventory_schemas import ConfirmStockDeductionOutput
+from apps.mcp_server.system.agent_trace_service import AgentTraceService
 from apps.mcp_server.inventory.stock_finalization_repository import (
     FinalizationRepositoryError,
     StockFinalizationRepository,
@@ -34,10 +35,22 @@ class StockFinalizationDatabaseError(StockFinalizationError):
         )
 
 
-@injectable(deps=[StockFinalizationRepository])
+@injectable(deps=[StockFinalizationRepository, AgentTraceService])
 class StockFinalizationService:
-    def __init__(self, repository: StockFinalizationRepository) -> None:
+    def __init__(
+        self,
+        repository: StockFinalizationRepository,
+        trace_service: AgentTraceService | None = None,
+    ) -> None:
         self.repository = repository
+        self._trace_service = trace_service
+
+    def _trace(self) -> AgentTraceService:
+        if self._trace_service is None:
+            self._trace_service = AgentTraceService.resolve_for_db(
+                self.repository.database_path
+            )
+        return self._trace_service
 
     @staticmethod
     def _now() -> datetime:
@@ -118,14 +131,34 @@ class StockFinalizationService:
             )
 
         try:
-            return self.repository.confirm_stock_deduction(
-                order_id=order_id,
-                payment_id=payment_id,
-                actor_type=normalized_actor_type,
-                actor_id=normalized_actor_id,
-                request_id=req_id,
-                now=self._now().isoformat(),
+            trace = self._trace()
+            with trace.trace_step(
+                step_name="finalize_stock_deduction",
+                component="stock_finalization",
+                summary={"order_id": order_id, "payment_id": payment_id},
+            ) as step_summary:
+                result = self.repository.confirm_stock_deduction(
+                    order_id=order_id,
+                    payment_id=payment_id,
+                    actor_type=normalized_actor_type,
+                    actor_id=normalized_actor_id,
+                    request_id=req_id,
+                    now=self._now().isoformat(),
+                )
+                step_summary["order_status"] = result.order_status
+            trace.emit_business_event(
+                event_type="inventory.updated",
+                entity_type="order",
+                entity_id=order_id,
+                payload={"order_id": order_id, "payment_id": payment_id, "action": "stock_finalized"},
             )
+            trace.emit_business_event(
+                event_type="order.updated",
+                entity_type="order",
+                entity_id=order_id,
+                payload={"order_id": order_id, "status": result.order_status},
+            )
+            return result
         except FinalizationRepositoryError as error:
             self._record_rejection(
                 action="confirm_stock_deduction",

@@ -17,21 +17,20 @@ on:
       - ".github/workflows/build-nitrocloud-frontend.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: nitrocloud-frontend-assets
   cancel-in-progress: false
 
 jobs:
-  build-and-commit:
+  build-and-verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
         with:
           ref: main
-          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -48,15 +47,8 @@ jobs:
         working-directory: apps/web
         run: npm run build
 
-      - name: Commit deployable Vite assets
-        shell: bash
+      - name: Verify built frontend assets
+        working-directory: apps/web
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f apps/web/dist
-          if git diff --cached --quiet; then
-            echo "Frontend assets are already up to date."
-            exit 0
-          fi
-          git commit -m "chore(deploy): publish built frontend assets"
-          git push origin HEAD:main
+          test -f dist/index.html
+          ls -la dist/assets

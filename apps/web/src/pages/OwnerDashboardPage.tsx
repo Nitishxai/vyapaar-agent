@@ -17,12 +17,24 @@ import {
   Users,
   X,
 } from 'lucide-react'
+import { BillingAnalytics } from '../components/BillingAnalytics'
+import { DemoWorkspacePanel, type DemoSection } from '../components/DemoWorkspacePanel'
 import { OwnerLoginForm } from '../components/OwnerLoginForm'
+import { demoWorkspaceApi, type DemoApi, type DemoSession } from '../lib/demoApi'
 import { ownerAuthApi, type OwnerAuthApi, type OwnerSession } from '../lib/authApi'
 import { DashboardApiError, ownerDashboardApi } from '../lib/dashboardApi'
 import { inventoryApi } from '../lib/mcpInventoryApi'
 import { paymentApi as defaultPaymentApi } from '../lib/paymentApi'
 import type {
+  AgentRunDetail,
+  AgentRunSummary,
+  AgentStreamEvent,
+  BusinessSummaryExplainResponse,
+  BusinessSummaryResponse,
+  SupplierReorder,
+  SupplierReorderRecommendation,
+  UdhaarCustomer,
+  UdhaarLedgerEntry,
   DashboardAuditEvent,
   DashboardBillingRecord,
   DashboardOrder,
@@ -39,6 +51,7 @@ interface OwnerDashboardPageProps {
   invApi?: Pick<InventoryApi, 'listProducts' | 'getLowStockProducts'>
   paymentApi?: Pick<PaymentSimulationApi, 'downloadInvoicePdf'>
   authApi?: OwnerAuthApi
+  demoApi?: DemoApi
 }
 
 const NAV_ITEMS: Array<{
@@ -72,8 +85,11 @@ export function OwnerDashboardPage({
   invApi = inventoryApi,
   paymentApi = defaultPaymentApi,
   authApi = ownerAuthApi,
+  demoApi = demoWorkspaceApi,
 }: OwnerDashboardPageProps) {
   const [ownerSession, setOwnerSession] = useState<OwnerSession | null>(null)
+  const [demoSession, setDemoSession] = useState<DemoSession | null>(null)
+  const [demoSection, setDemoSection] = useState<DemoSection>('overview')
   const [authChecking, setAuthChecking] = useState(true)
   const [section, setSection] = useState<DashboardSection>('overview')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -104,6 +120,36 @@ export function OwnerDashboardPage({
   const [auditEntityFilter, setAuditEntityFilter] = useState<string>('all')
   const [auditSearch, setAuditSearch] = useState('')
 
+  const [agentRuns, setAgentRuns] = useState<AgentRunSummary[]>([])
+  const [selectedRunDetail, setSelectedRunDetail] = useState<AgentRunDetail | null>(null)
+  const [agentRunLoading, setAgentRunLoading] = useState(false)
+  const [agentRunError, setAgentRunError] = useState('')
+  const [liveEvents, setLiveEvents] = useState<AgentStreamEvent[]>([])
+  const [sseStatus, setSseStatus] = useState<'disconnected' | 'connecting' | 'live' | 'reconnecting' | 'error'>('disconnected')
+
+  const [recommendations, setRecommendations] = useState<SupplierReorderRecommendation[]>([])
+  const [reorders, setReorders] = useState<SupplierReorder[]>([])
+  const [approvalActionError, setApprovalActionError] = useState('')
+  const [approvalBusyId, setApprovalBusyId] = useState<number | null>(null)
+  const [supplierInputByProduct, setSupplierInputByProduct] = useState<Record<number, string>>({})
+
+  const [customers, setCustomers] = useState<UdhaarCustomer[]>([])
+  const [ledgerEntries, setLedgerEntries] = useState<UdhaarLedgerEntry[]>([])
+  const [udhaarError, setUdhaarError] = useState('')
+  const [newCustomerName, setNewCustomerName] = useState('')
+  const [newCustomerPhone, setNewCustomerPhone] = useState('')
+  const [newCustomerLimitRs, setNewCustomerLimitRs] = useState('5000')
+  const [entryCustomerId, setEntryCustomerId] = useState<string>('')
+  const [entryType, setEntryType] = useState<'debit' | 'repayment'>('debit')
+  const [entryAmountRs, setEntryAmountRs] = useState('')
+  const [entryDueDate, setEntryDueDate] = useState('')
+  const [entryMethod, setEntryMethod] = useState('cash')
+  const [entryNotes, setEntryNotes] = useState('')
+
+  const [businessSummary, setBusinessSummary] = useState<BusinessSummaryResponse | null>(null)
+  const [biExplanation, setBiExplanation] = useState<BusinessSummaryExplainResponse['explanation'] | null>(null)
+  const [biExplaining, setBiExplaining] = useState(false)
+
   const loadDashboard = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true)
     else setLoading(true)
@@ -127,6 +173,63 @@ export function OwnerDashboardPage({
       setOrders(ordersRes.status === 'fulfilled' ? ordersRes.value.orders : [])
       setBilling(billingRes.status === 'fulfilled' ? billingRes.value.payments : [])
       setAuditEvents(auditRes.status === 'fulfilled' ? auditRes.value.events : [])
+
+      if (summaryRes.value.capabilities.agent_traces_implemented && dashboardApi.listAgentRuns) {
+        try {
+          const runsRes = await dashboardApi.listAgentRuns(50)
+          setAgentRuns(runsRes.runs)
+          setAgentRunError('')
+        } catch (runErr) {
+          setAgentRunError(runErr instanceof Error ? runErr.message : 'Could not load agent runs.')
+        }
+      } else {
+        setAgentRuns([])
+      }
+
+      if (summaryRes.value.capabilities.supplier_approvals_implemented && dashboardApi.listApprovals) {
+        try {
+          const appRes = await dashboardApi.listApprovals()
+          setRecommendations(appRes.recommendations)
+          setReorders(appRes.reorders)
+          setApprovalActionError('')
+        } catch (appErr) {
+          setApprovalActionError(appErr instanceof Error ? appErr.message : 'Could not load supplier approvals.')
+        }
+      } else {
+        setRecommendations([])
+        setReorders([])
+      }
+
+      if (summaryRes.value.capabilities.customers_table_available && dashboardApi.listCustomers) {
+        try {
+          const custRes = await dashboardApi.listCustomers()
+          setCustomers(custRes.customers)
+        } catch {
+          setCustomers([])
+        }
+      } else {
+        setCustomers([])
+      }
+
+      if (summaryRes.value.capabilities.ledger_implemented && dashboardApi.listLedger) {
+        try {
+          const ledRes = await dashboardApi.listLedger()
+          setLedgerEntries(ledRes.entries)
+        } catch {
+          setLedgerEntries([])
+        }
+      } else {
+        setLedgerEntries([])
+      }
+
+      if (dashboardApi.getBusinessSummary) {
+        try {
+          const biRes = await dashboardApi.getBusinessSummary()
+          setBusinessSummary(biRes)
+        } catch {
+          setBusinessSummary(null)
+        }
+      }
 
       if (productsRes.status === 'fulfilled') {
         setProducts(productsRes.value.products)
@@ -171,8 +274,12 @@ export function OwnerDashboardPage({
           setOwnerSession(session)
           setAuthChecking(false)
           if (session) {
+            setDemoSession(null)
             void loadDashboard(false)
           } else {
+            void demoApi.getSession().then((ds) => {
+              if (active) setDemoSession(ds)
+            }).catch(() => {})
             setLoading(false)
           }
         })
@@ -187,7 +294,7 @@ export function OwnerDashboardPage({
       active = false
       globalThis.clearTimeout(timeoutId)
     }
-  }, [authApi, loadDashboard])
+  }, [authApi, demoApi, loadDashboard])
 
   const filteredOrders = useMemo(() => {
     const query = orderSearch.trim().toLowerCase()
@@ -251,6 +358,216 @@ export function OwnerDashboardPage({
     [billing],
   )
 
+  const handleSelectAgentRun = useCallback(async (runId: string) => {
+    if (!dashboardApi.getAgentRun) return
+    setAgentRunLoading(true)
+    setAgentRunError('')
+    try {
+      const detail = await dashboardApi.getAgentRun(runId)
+      setSelectedRunDetail(detail)
+    } catch (cause) {
+      setAgentRunError(cause instanceof Error ? cause.message : 'Could not load agent run details.')
+    } finally {
+      setAgentRunLoading(false)
+    }
+  }, [dashboardApi])
+
+  useEffect(() => {
+    if (
+      !ownerSession
+      || !summary?.capabilities.agent_traces_implemented
+      || typeof EventSource === 'undefined'
+    ) {
+      return
+    }
+
+    let disposed = false
+    void Promise.resolve().then(() => {
+      if (!disposed) setSseStatus('connecting')
+    })
+    const source = new EventSource('/api/events', { withCredentials: true })
+
+    const handleStreamEvent = (raw: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(String(raw.data)) as AgentStreamEvent
+        if (typeof parsed.event_seq !== 'number') return
+        setLiveEvents((prev) => {
+          if (prev.some((item) => item.event_seq === parsed.event_seq)) {
+            return prev
+          }
+          return [parsed, ...prev].slice(0, 50)
+        })
+        if (
+          parsed.event_type === 'agent.run.started'
+          || parsed.event_type === 'agent.run.completed'
+          || parsed.event_type === 'agent.run.failed'
+        ) {
+          if (dashboardApi.listAgentRuns) {
+            void dashboardApi.listAgentRuns(50).then((res) => setAgentRuns(res.runs)).catch(() => {})
+          }
+        }
+      } catch {
+        // Ignore malformed frames
+      }
+    }
+
+    const eventNames = [
+      'agent.run.started',
+      'agent.step.started',
+      'agent.step.completed',
+      'agent.run.completed',
+      'agent.run.failed',
+      'order.updated',
+      'inventory.updated',
+      'payment.simulated',
+      'invoice.generated',
+    ]
+
+    source.onopen = () => {
+      setSseStatus('live')
+    }
+
+    for (const evt of eventNames) {
+      source.addEventListener(evt, handleStreamEvent as EventListener)
+    }
+
+    source.addEventListener('auth.session_invalid', () => {
+      setSseStatus('error')
+      source.close()
+      setOwnerSession(null)
+    })
+
+    source.onerror = () => {
+      setSseStatus((prev) => (prev === 'error' ? 'error' : 'reconnecting'))
+    }
+
+    return () => {
+      disposed = true
+      for (const evt of eventNames) {
+        source.removeEventListener(evt, handleStreamEvent as EventListener)
+      }
+      source.close()
+      setSseStatus('disconnected')
+    }
+  }, [ownerSession, summary?.capabilities.agent_traces_implemented, dashboardApi])
+
+  async function handleCreateReorderDraft(rec: SupplierReorderRecommendation) {
+    if (!dashboardApi.createApprovalDraft) return
+    const supplier = (supplierInputByProduct[rec.product_id] ?? 'Local Wholesale').trim()
+    if (!supplier) {
+      setApprovalActionError('Supplier name is required.')
+      return
+    }
+    setApprovalBusyId(rec.product_id)
+    setApprovalActionError('')
+    try {
+      await dashboardApi.createApprovalDraft({
+        product_id: rec.product_id,
+        supplier_name: supplier,
+        recommended_qty: rec.recommended_qty,
+        estimated_unit_cost_paise: rec.estimated_unit_cost_paise,
+        idempotency_key: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `req-${Date.now()}-${rec.product_id}`,
+      })
+      await loadDashboard(true)
+    } catch (cause) {
+      setApprovalActionError(cause instanceof Error ? cause.message : 'Could not create reorder draft.')
+    } finally {
+      setApprovalBusyId(null)
+    }
+  }
+
+  async function handleDecideReorder(reorderId: number, decision: 'approved' | 'rejected') {
+    if (!dashboardApi.decideApproval) return
+    setApprovalBusyId(reorderId)
+    setApprovalActionError('')
+    try {
+      await dashboardApi.decideApproval(reorderId, decision)
+      await loadDashboard(true)
+    } catch (cause) {
+      setApprovalActionError(cause instanceof Error ? cause.message : 'Could not record approval decision.')
+    } finally {
+      setApprovalBusyId(null)
+    }
+  }
+
+  async function handleCreateCustomer(e: React.FormEvent) {
+    e.preventDefault()
+    if (!dashboardApi.createCustomer) return
+    const limitPaise = Math.round(Number(newCustomerLimitRs || '0') * 100)
+    if (!newCustomerName.trim() || Number.isNaN(limitPaise) || limitPaise < 0) {
+      setUdhaarError('Valid customer name and non-negative credit limit are required.')
+      return
+    }
+    setUdhaarError('')
+    try {
+      await dashboardApi.createCustomer({
+        name: newCustomerName.trim(),
+        phone: newCustomerPhone.trim(),
+        credit_limit_paise: limitPaise,
+      })
+      setNewCustomerName('')
+      setNewCustomerPhone('')
+      await loadDashboard(true)
+    } catch (cause) {
+      setUdhaarError(cause instanceof Error ? cause.message : 'Could not create customer.')
+    }
+  }
+
+  async function handleRecordLedgerEntry(e: React.FormEvent) {
+    e.preventDefault()
+    const custId = Number(entryCustomerId)
+    const amountPaise = Math.round(Number(entryAmountRs || '0') * 100)
+    if (!custId || Number.isNaN(amountPaise) || amountPaise <= 0) {
+      setUdhaarError('Select a customer and enter a positive INR amount.')
+      return
+    }
+    const key = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `udhaar-${Date.now()}`
+    setUdhaarError('')
+    try {
+      if (entryType === 'debit' && dashboardApi.recordCredit) {
+        await dashboardApi.recordCredit({
+          customer_id: custId,
+          amount_paise: amountPaise,
+          due_date: entryDueDate || undefined,
+          idempotency_key: key,
+          notes: entryNotes.trim(),
+        })
+      } else if (entryType === 'repayment' && dashboardApi.recordRepayment) {
+        await dashboardApi.recordRepayment({
+          customer_id: custId,
+          amount_paise: amountPaise,
+          repayment_method: entryMethod,
+          idempotency_key: key,
+          notes: entryNotes.trim(),
+        })
+      }
+      setEntryAmountRs('')
+      setEntryNotes('')
+      await loadDashboard(true)
+    } catch (cause) {
+      setUdhaarError(cause instanceof Error ? cause.message : 'Could not record ledger entry.')
+    }
+  }
+
+  async function handleExplainBusinessSummary() {
+    if (!dashboardApi.explainBusinessSummary || biExplaining) return
+    setBiExplaining(true)
+    try {
+      const res = await dashboardApi.explainBusinessSummary()
+      setBusinessSummary(res.summary)
+      setBiExplanation(res.explanation)
+    } catch {
+      setBiExplanation({
+        available: false,
+        model: 'llama3.2:3b',
+        narrative: null,
+        reason: 'Could not reach Business Intelligence explanation endpoint.',
+      })
+    } finally {
+      setBiExplaining(false)
+    }
+  }
+
   async function handleAuthorizedInvoiceDownload(orderId: number) {
     if (!paymentApi.downloadInvoicePdf || downloadingInvoice) return
     const token = downloadTokenInput.trim()
@@ -307,14 +624,18 @@ export function OwnerDashboardPage({
         <nav className="dashboard-nav">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon
-            const active = section === item.id
+            const active = demoSession ? demoSection === item.id : section === item.id
             return (
               <button
                 key={item.id}
                 aria-current={active ? 'page' : undefined}
                 className={`dashboard-nav-item ${active ? 'dashboard-nav-item--active' : ''}`}
                 onClick={() => {
-                  setSection(item.id)
+                  if (demoSession) {
+                    setDemoSection(item.id)
+                  } else {
+                    setSection(item.id)
+                  }
                   setMobileNavOpen(false)
                 }}
                 type="button"
@@ -327,8 +648,31 @@ export function OwnerDashboardPage({
         </nav>
 
         <div className="dashboard-sidebar-footer">
-          <a href="/">Inventory Manager</a>
-          <a href="/order">Customer Order Chat</a>
+          {demoSession ? (
+            <>
+              <button
+                className="panel-link-btn"
+                onClick={() => { setDemoSection('inventory'); setMobileNavOpen(false) }}
+                style={{ textAlign: 'left', color: '#93c5fd', background: 'transparent', border: 0, padding: 0 }}
+                type="button"
+              >
+                Inventory Manager (Demo)
+              </button>
+              <button
+                className="panel-link-btn"
+                onClick={() => { setDemoSection('demo-chat'); setMobileNavOpen(false) }}
+                style={{ textAlign: 'left', color: '#93c5fd', background: 'transparent', border: 0, padding: 0 }}
+                type="button"
+              >
+                Customer Order Chat (Demo)
+              </button>
+            </>
+          ) : (
+            <>
+              <a href="/">Inventory Manager</a>
+              <a href="/order">Customer Order Chat</a>
+            </>
+          )}
         </div>
       </aside>
 
@@ -384,12 +728,24 @@ export function OwnerDashboardPage({
         </header>
 
         <main className="dashboard-main" aria-busy={authChecking || loading}>
-          {!authChecking && !ownerSession ? (
+          {!authChecking && !ownerSession && demoSession ? (
+            <DemoWorkspacePanel
+              activeSection={demoSection}
+              demoApi={demoApi}
+              onExitDemo={() => { setDemoSession(null); setDemoSection('overview') }}
+              onSectionChange={setDemoSection}
+            />
+          ) : !authChecking && !ownerSession ? (
             <OwnerLoginForm
               authApi={authApi}
               onAuthenticated={(session) => {
+                setDemoSession(null)
                 setOwnerSession(session)
                 void loadDashboard(false)
+              }}
+              onEnterDemo={async () => {
+                const ds = await demoApi.enterDemo()
+                setDemoSession(ds)
               }}
             />
           ) : (
@@ -511,6 +867,37 @@ export function OwnerDashboardPage({
                       )}
                     </div>
                   </div>
+
+                  {businessSummary && (
+                    <div className="dashboard-panel detail-card">
+                      <div className="panel-header">
+                        <h3>Business Intelligence Summary ({businessSummary.date_utc})</h3>
+                        <button
+                          className="dashboard-refresh-btn"
+                          disabled={biExplaining}
+                          onClick={() => void handleExplainBusinessSummary()}
+                          type="button"
+                        >
+                          {biExplaining ? 'Summarizing...' : 'Generate Local AI Summary'}
+                        </button>
+                      </div>
+                      <p className="muted-text">
+                        Inventory Valuation: <strong>{formatInrFromPaise(businessSummary.inventory.inventory_valuation_paise)}</strong>
+                        {' · '}Today&apos;s Paid Orders: <strong>{formatInrFromPaise(businessSummary.orders.today_paid_total_paise)}</strong>
+                        {' · '}Outstanding Udhaar: <strong>{formatInrFromPaise(businessSummary.udhaar.total_outstanding_paise)}</strong>
+                        {' · '}Pending Reorders: <strong>{businessSummary.supplier_approvals.pending_supplier_approvals}</strong>
+                      </p>
+                      {biExplanation && (
+                        <div className="dashboard-alert dashboard-alert--info" role="note">
+                          <p>
+                            {biExplanation.available && biExplanation.narrative
+                              ? biExplanation.narrative
+                              : biExplanation.reason}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </section>
               )}
 
@@ -691,13 +1078,15 @@ export function OwnerDashboardPage({
               {section === 'customers' && (
                 <section aria-labelledby="section-customers-title">
                   <h2 id="section-customers-title">Customers</h2>
-                  <div className="dashboard-alert dashboard-alert--info" role="note">
-                    <Users size={18} aria-hidden="true" />
-                    <p>
-                      No dedicated customers table exists in the current SQLite schema.
-                      Entries below reflect persisted walk-in / local web orders without fabricated profiles.
-                    </p>
-                  </div>
+                  {!summary?.capabilities.customers_table_available ? (
+                    <>
+                      <div className="dashboard-alert dashboard-alert--info" role="note">
+                        <Users size={18} aria-hidden="true" />
+                        <p>
+                          No dedicated customers table exists in the current SQLite schema.
+                          Entries below reflect persisted walk-in / local web orders without fabricated profiles.
+                        </p>
+                      </div>
                   {orders.length === 0 ? (
                     <p className="empty-state">No customer orders have been persisted yet.</p>
                   ) : (
@@ -726,12 +1115,77 @@ export function OwnerDashboardPage({
                       </table>
                     </div>
                   )}
+                    </>
+                  ) : (
+                    <>
+                      <form className="dashboard-panel detail-card" onSubmit={(e) => void handleCreateCustomer(e)}>
+                        <h3>Add Udhaar Customer</h3>
+                        <div className="toolbar">
+                          <input
+                            aria-label="Customer name"
+                            onChange={(e) => setNewCustomerName(e.target.value)}
+                            placeholder="Customer name"
+                            value={newCustomerName}
+                          />
+                          <input
+                            aria-label="Customer phone"
+                            onChange={(e) => setNewCustomerPhone(e.target.value)}
+                            placeholder="Phone (optional)"
+                            value={newCustomerPhone}
+                          />
+                          <input
+                            aria-label="Credit limit INR"
+                            onChange={(e) => setNewCustomerLimitRs(e.target.value)}
+                            placeholder="Credit limit (INR)"
+                            type="number"
+                            value={newCustomerLimitRs}
+                          />
+                          <button className="dashboard-refresh-btn" type="submit">
+                            Add Customer
+                          </button>
+                        </div>
+                        {udhaarError && <p className="error-text" role="alert">{udhaarError}</p>}
+                      </form>
+
+                      {customers.length === 0 ? (
+                        <p className="empty-state">No Udhaar customers registered yet.</p>
+                      ) : (
+                        <div className="table-wrap">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>ID</th>
+                                <th>Name</th>
+                                <th>Phone</th>
+                                <th>Credit Limit</th>
+                                <th>Outstanding</th>
+                                <th>Status</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {customers.map((c) => (
+                                <tr key={c.customer_id}>
+                                  <td>#{c.customer_id}</td>
+                                  <td><strong>{c.name}</strong></td>
+                                  <td>{c.phone || '-'}</td>
+                                  <td>{formatInrFromPaise(c.credit_limit_paise)}</td>
+                                  <td>{formatInrFromPaise(c.outstanding_paise)}</td>
+                                  <td>{c.is_overdue ? 'Overdue' : 'Active'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </section>
               )}
 
               {section === 'billing' && (
                 <section aria-labelledby="section-billing-title">
                   <h2 id="section-billing-title">Billing &amp; Simulated Payments</h2>
+                  <BillingAnalytics billing={billing} summary={businessSummary} />
                   <div className="dashboard-alert dashboard-alert--warn" role="note">
                     <CreditCard size={18} aria-hidden="true" />
                     <p>
@@ -854,42 +1308,285 @@ export function OwnerDashboardPage({
 
               {section === 'ledger' && (
                 <section aria-labelledby="section-ledger-title">
-                  <h2 id="section-ledger-title">Ledger</h2>
-                  <div className="dashboard-panel">
-                    <h3>Financial Ledger Unavailable</h3>
-                    <p className="empty-state">
-                      F13 Financial Ledger is not implemented yet. No ledger entries are fabricated in this view.
-                    </p>
-                  </div>
+                  <h2 id="section-ledger-title">Udhaar &amp; Credit Ledger</h2>
+                  {!summary?.capabilities.ledger_implemented ? (
+                    <div className="dashboard-panel">
+                      <h3>Financial Ledger Unavailable</h3>
+                      <p className="empty-state">
+                        F13 Financial Ledger is not implemented yet. No ledger entries are fabricated in this view.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <form className="dashboard-panel detail-card" onSubmit={(e) => void handleRecordLedgerEntry(e)}>
+                        <h3>Record Owner-Approved Udhaar / Repayment</h3>
+                        <div className="toolbar">
+                          <select
+                            aria-label="Select Udhaar customer"
+                            onChange={(e) => setEntryCustomerId(e.target.value)}
+                            value={entryCustomerId}
+                          >
+                            <option value="">Select customer...</option>
+                            {customers.map((c) => (
+                              <option key={c.customer_id} value={String(c.customer_id)}>
+                                {c.name} (Due: {formatInrFromPaise(c.outstanding_paise)})
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            aria-label="Entry type"
+                            onChange={(e) => setEntryType(e.target.value as 'debit' | 'repayment')}
+                            value={entryType}
+                          >
+                            <option value="debit">Credit (Udhaar Debit)</option>
+                            <option value="repayment">Repayment</option>
+                          </select>
+                          <input
+                            aria-label="Amount INR"
+                            onChange={(e) => setEntryAmountRs(e.target.value)}
+                            placeholder="Amount (INR)"
+                            step="0.01"
+                            type="number"
+                            value={entryAmountRs}
+                          />
+                          {entryType === 'debit' ? (
+                            <input
+                              aria-label="Due date"
+                              onChange={(e) => setEntryDueDate(e.target.value)}
+                              type="date"
+                              value={entryDueDate}
+                            />
+                          ) : (
+                            <select
+                              aria-label="Repayment method"
+                              onChange={(e) => setEntryMethod(e.target.value)}
+                              value={entryMethod}
+                            >
+                              <option value="cash">Cash</option>
+                              <option value="upi">UPI</option>
+                              <option value="bank">Bank</option>
+                            </select>
+                          )}
+                          <input
+                            aria-label="Ledger notes"
+                            onChange={(e) => setEntryNotes(e.target.value)}
+                            placeholder="Notes (optional)"
+                            value={entryNotes}
+                          />
+                          <button className="dashboard-refresh-btn" type="submit">
+                            Record Entry
+                          </button>
+                        </div>
+                        {udhaarError && <p className="error-text" role="alert">{udhaarError}</p>}
+                      </form>
+
+                      {ledgerEntries.length === 0 ? (
+                        <p className="empty-state">No Udhaar ledger entries recorded yet.</p>
+                      ) : (
+                        <div className="table-wrap">
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th>Entry</th>
+                                <th>Customer</th>
+                                <th>Type</th>
+                                <th>Amount</th>
+                                <th>Balance After</th>
+                                <th>Status</th>
+                                <th>Due / Method</th>
+                                <th>Created</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {ledgerEntries.map((entry) => (
+                                <tr key={entry.entry_id}>
+                                  <td>#{entry.entry_id}</td>
+                                  <td>{entry.customer_name ?? `#${entry.customer_id}`}</td>
+                                  <td>{entry.entry_type}</td>
+                                  <td>{formatInrFromPaise(entry.amount_paise)}</td>
+                                  <td>{formatInrFromPaise(entry.balance_after_paise)}</td>
+                                  <td>{entry.status}</td>
+                                  <td>{entry.due_date ?? entry.repayment_method ?? '-'}</td>
+                                  <td>{new Date(entry.created_at).toLocaleString()}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </section>
               )}
 
               {section === 'agent-activity' && (
                 <section aria-labelledby="section-agent-title">
-                  <h2 id="section-agent-title">Agent Activity</h2>
-                  <div className="dashboard-alert dashboard-alert--info" role="note">
-                    <Activity size={18} aria-hidden="true" />
-                    <p>
-                      Dedicated F11 live agent traces (SSE) are not implemented yet.
-                      Only real persisted audit events from SQLite are shown below.
-                    </p>
+                  <div className="toolbar">
+                    <h2 id="section-agent-title">Agent Activity</h2>
+                    <span className="status-badge" data-status={sseStatus}>
+                      {sseStatus === 'live'
+                        ? 'Live'
+                        : sseStatus === 'reconnecting'
+                          ? 'Reconnecting...'
+                          : sseStatus === 'connecting'
+                            ? 'Connecting...'
+                            : sseStatus === 'error'
+                              ? 'Stream Error'
+                              : 'Disconnected'}
+                    </span>
                   </div>
-                  {auditEvents.length === 0 ? (
-                    <p className="empty-state">No persisted activity recorded yet.</p>
+
+                  {!summary?.capabilities.agent_traces_implemented ? (
+                    <>
+                      <div className="dashboard-alert dashboard-alert--info" role="note">
+                        <Activity size={18} aria-hidden="true" />
+                        <p>
+                          Dedicated F11 live agent traces (SSE) are not implemented yet.
+                          Only real persisted audit events from SQLite are shown below.
+                        </p>
+                      </div>
+                      {auditEvents.length === 0 ? (
+                        <p className="empty-state">No persisted activity recorded yet.</p>
+                      ) : (
+                        <ul className="compact-list">
+                          {auditEvents.map((event) => (
+                            <li key={event.id}>
+                              <span>
+                                <strong>{event.action}</strong> by {event.actor_type}/{event.actor_id} on{' '}
+                                {event.entity_type} #{event.entity_id ?? '-'}
+                              </span>
+                              <span className="muted-text">
+                                {new Date(event.created_at).toLocaleString()}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </>
                   ) : (
-                    <ul className="compact-list">
-                      {auditEvents.map((event) => (
-                        <li key={event.id}>
-                          <span>
-                            <strong>{event.action}</strong> by {event.actor_type}/{event.actor_id} on{' '}
-                            {event.entity_type} #{event.entity_id ?? '-'}
-                          </span>
-                          <span className="muted-text">
-                            {new Date(event.created_at).toLocaleString()}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                    <>
+                      {agentRunError && (
+                        <p className="error-text" role="alert">
+                          {agentRunError}
+                        </p>
+                      )}
+
+                      <div className="overview-panels">
+                        <div className="dashboard-panel">
+                          <h3>Agent Runs ({agentRuns.length})</h3>
+                          {agentRuns.length === 0 ? (
+                            <p className="empty-state">No persisted agent runs recorded yet.</p>
+                          ) : (
+                            <div className="table-wrap">
+                              <table className="data-table">
+                                <thead>
+                                  <tr>
+                                    <th>Operation</th>
+                                    <th>Source</th>
+                                    <th>Status</th>
+                                    <th>Duration</th>
+                                    <th>Started</th>
+                                    <th>Inspect</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {agentRuns.map((run) => (
+                                    <tr key={run.run_id}>
+                                      <td><strong>{run.operation_name}</strong></td>
+                                      <td>{run.trigger_source}</td>
+                                      <td>{run.status}</td>
+                                      <td>{run.duration_ms !== null ? `${run.duration_ms} ms` : '-'}</td>
+                                      <td>{new Date(run.started_at).toLocaleString()}</td>
+                                      <td>
+                                        <button
+                                          className="panel-link-btn"
+                                          onClick={() => void handleSelectAgentRun(run.run_id)}
+                                          type="button"
+                                        >
+                                          Steps ({run.step_count ?? 0})
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="dashboard-panel">
+                          <h3>Live Event Stream ({liveEvents.length})</h3>
+                          {liveEvents.length === 0 ? (
+                            <p className="empty-state">Waiting for real-time agent or business events.</p>
+                          ) : (
+                            <ul className="compact-list">
+                              {liveEvents.map((evt) => (
+                                <li key={evt.event_seq}>
+                                  <span>
+                                    <strong>#{evt.event_seq} {evt.event_type}</strong>
+                                    {evt.entity_type ? ` (${evt.entity_type} #${evt.entity_id ?? '-'})` : ''}
+                                  </span>
+                                  <span className="muted-text">
+                                    {new Date(evt.created_at).toLocaleTimeString()}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+
+                      {agentRunLoading && <p className="muted-text">Loading run steps...</p>}
+
+                      {selectedRunDetail && (
+                        <div className="dashboard-panel detail-card">
+                          <div className="toolbar">
+                            <h3>Run Trace: {selectedRunDetail.operation_name} ({selectedRunDetail.run_id})</h3>
+                            <button
+                              className="panel-link-btn"
+                              onClick={() => setSelectedRunDetail(null)}
+                              type="button"
+                            >
+                              Close
+                            </button>
+                          </div>
+                          <p className="muted-text">
+                            Correlation ID: {selectedRunDetail.correlation_id} · Status: {selectedRunDetail.status}
+                            {selectedRunDetail.error_summary ? ` · Error: ${selectedRunDetail.error_summary}` : ''}
+                          </p>
+                          {selectedRunDetail.steps.length === 0 ? (
+                            <p className="empty-state">No child steps recorded for this run.</p>
+                          ) : (
+                            <div className="table-wrap">
+                              <table className="data-table">
+                                <thead>
+                                  <tr>
+                                    <th>Seq</th>
+                                    <th>Step</th>
+                                    <th>Component</th>
+                                    <th>Status</th>
+                                    <th>Duration</th>
+                                    <th>Summary</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {selectedRunDetail.steps.map((step) => (
+                                    <tr key={step.step_id}>
+                                      <td>{step.step_seq}</td>
+                                      <td>{step.step_name}</td>
+                                      <td>{step.component}</td>
+                                      <td>{step.status}</td>
+                                      <td>{step.duration_ms !== null ? `${step.duration_ms} ms` : '-'}</td>
+                                      <td>{step.error_summary ?? JSON.stringify(step.summary)}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
                   )}
                 </section>
               )}
@@ -897,13 +1594,90 @@ export function OwnerDashboardPage({
               {section === 'approvals' && (
                 <section aria-labelledby="section-approvals-title">
                   <h2 id="section-approvals-title">Approvals</h2>
-                  <div className="dashboard-alert dashboard-alert--info" role="note">
-                    <CheckCircle2 size={18} aria-hidden="true" />
-                    <p>
-                      Supplier reorder approvals (F12) are not implemented yet.
-                      Showing real pending customer order confirmations and pending payment simulations.
-                    </p>
-                  </div>
+                  {!summary?.capabilities.supplier_approvals_implemented ? (
+                    <div className="dashboard-alert dashboard-alert--info" role="note">
+                      <CheckCircle2 size={18} aria-hidden="true" />
+                      <p>
+                        Supplier reorder approvals (F12) are not implemented yet.
+                        Showing real pending customer order confirmations and pending payment simulations.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {approvalActionError && <p className="error-text" role="alert">{approvalActionError}</p>}
+                      <div className="overview-panels">
+                        <div className="dashboard-panel">
+                          <h3>Low-Stock Reorder Recommendations ({recommendations.length})</h3>
+                          {recommendations.length === 0 ? (
+                            <p className="empty-state">All active products are above their low-stock thresholds.</p>
+                          ) : (
+                            <ul className="compact-list">
+                              {recommendations.map((rec) => (
+                                <li key={rec.product_id}>
+                                  <span>
+                                    <strong>{rec.product_name}</strong> ({rec.sku}) · Stock {rec.stock_quantity}/{rec.low_stock_threshold} · Rec qty: {rec.recommended_qty}
+                                  </span>
+                                  <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                                    <input
+                                      aria-label={`Supplier for ${rec.product_name}`}
+                                      onChange={(e) => setSupplierInputByProduct((prev) => ({ ...prev, [rec.product_id]: e.target.value }))}
+                                      placeholder="Supplier name"
+                                      value={supplierInputByProduct[rec.product_id] ?? 'Local Wholesale'}
+                                    />
+                                    <button
+                                      className="dashboard-refresh-btn"
+                                      disabled={approvalBusyId === rec.product_id}
+                                      onClick={() => void handleCreateReorderDraft(rec)}
+                                      type="button"
+                                    >
+                                      Create Draft
+                                    </button>
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+
+                        <div className="dashboard-panel">
+                          <h3>Supplier Reorder Queue ({reorders.length})</h3>
+                          {reorders.length === 0 ? (
+                            <p className="empty-state">No supplier reorder drafts created yet.</p>
+                          ) : (
+                            <ul className="compact-list">
+                              {reorders.map((r) => (
+                                <li key={r.reorder_id}>
+                                  <span>
+                                    <strong>#{r.reorder_id} {r.product_name_snapshot}</strong> ({r.recommended_qty} units · {r.supplier_name}) · {formatInrFromPaise(r.estimated_total_paise)} · <em>{r.status}</em>
+                                  </span>
+                                  {r.status === 'pending_approval' && (
+                                    <div style={{ display: 'flex', gap: '0.4rem' }}>
+                                      <button
+                                        className="dashboard-refresh-btn"
+                                        disabled={approvalBusyId === r.reorder_id}
+                                        onClick={() => void handleDecideReorder(r.reorder_id, 'approved')}
+                                        type="button"
+                                      >
+                                        Approve
+                                      </button>
+                                      <button
+                                        className="panel-link-btn"
+                                        disabled={approvalBusyId === r.reorder_id}
+                                        onClick={() => void handleDecideReorder(r.reorder_id, 'rejected')}
+                                        type="button"
+                                      >
+                                        Reject
+                                      </button>
+                                    </div>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  )}
 
                   <div className="overview-panels">
                     <div className="dashboard-panel">

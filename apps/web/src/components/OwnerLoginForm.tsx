@@ -6,15 +6,18 @@ import type { OwnerAuthApi, OwnerSession } from '../lib/authApi'
 interface OwnerLoginFormProps {
   authApi: OwnerAuthApi
   onAuthenticated: (session: OwnerSession) => void
+  onEnterDemo?: () => Promise<void> | void
 }
 
 export function OwnerLoginForm({
   authApi,
   onAuthenticated,
+  onEnterDemo,
 }: OwnerLoginFormProps) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [enteringDemo, setEnteringDemo] = useState(false)
   const [error, setError] = useState('')
 
   async function handleSubmit(event: FormEvent) {
@@ -32,6 +35,21 @@ export function OwnerLoginForm({
       )
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  async function handleEnterDemo() {
+    if (!onEnterDemo || submitting || enteringDemo) return
+    setEnteringDemo(true)
+    setError('')
+    try {
+      await onEnterDemo()
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : 'Could not start interactive demo.',
+      )
+    } finally {
+      setEnteringDemo(false)
     }
   }
 
@@ -80,12 +98,28 @@ export function OwnerLoginForm({
         )}
         <button
           className="dashboard-refresh-btn"
-          disabled={submitting}
+          disabled={submitting || enteringDemo}
           type="submit"
         >
           {submitting ? 'Signing in...' : 'Sign in'}
         </button>
       </form>
+      {onEnterDemo && (
+        <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid #e2e8f0' }}>
+          <p className="muted-text" style={{ marginBottom: '0.6rem', fontSize: '0.85rem' }}>
+            Evaluating Vyapaar Agent? Explore an isolated sample workspace without owner credentials.
+          </p>
+          <button
+            className="panel-link-btn"
+            disabled={submitting || enteringDemo}
+            onClick={() => void handleEnterDemo()}
+            style={{ width: '100%', textAlign: 'center', padding: '0.55rem 0.9rem' }}
+            type="button"
+          >
+            {enteringDemo ? 'Entering Demo...' : 'Explore Interactive Demo'}
+          </button>
+        </div>
+      )}
     </section>
   )
 }
