@@ -1,13 +1,13 @@
 # Vyapaar Agent
 
 <p align="center">
-  <img src="apps/web/src/assets/hero.png" alt="Vyapaar Agent" width="100%" />
+  <img src="assets/vyapaar-agent-banner.svg" alt="Vyapaar Agent — MCP-powered AI business assistant for Indian local shops" width="100%" />
 </p>
 
 <h3 align="center">An MCP-Powered AI Business Assistant for Indian Local Shops</h3>
 
 <p align="center">
-  Helping neighbourhood retailers manage orders, inventory, billing and everyday operations through one local-first application.
+  Manage customer orders, inventory, billing and everyday shop operations through a local-first application with AI-assisted workflows and owner-controlled business actions.
 </p>
 
 <p align="center">
@@ -147,7 +147,7 @@ cd vyapaar-agent
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\\.venv\\Scripts\\python.exe -m pip install -e ".[dev]"
 npm --prefix apps/web install
 npm --prefix apps/web run build
 ```
@@ -190,7 +190,7 @@ $env:HOST = "127.0.0.1"
 $env:PORT = "3000"
 $env:MCP_TRANSPORT_TYPE = "http"
 $env:VYAPAAR_DEMO_MODE = "true"
-.\.venv\Scripts\python.exe main.py
+.\\.venv\\Scripts\\python.exe main.py
 ```
 
 **macOS / Linux**
@@ -235,7 +235,7 @@ Read [SECURITY.md](docs/SECURITY.md) before changing network exposure or deploym
 Run the checks from the repository root:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
+.\\.venv\\Scripts\\python.exe -m pytest -q
 npm --prefix apps/web test -- --run
 npm --prefix apps/web run lint
 npm --prefix apps/web run build
