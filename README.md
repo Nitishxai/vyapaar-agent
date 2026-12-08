@@ -147,7 +147,7 @@ cd vyapaar-agent
 
 ```powershell
 python -m venv .venv
-.\\.venv\\Scripts\\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 npm --prefix apps/web install
 npm --prefix apps/web run build
 ```
@@ -190,7 +190,7 @@ $env:HOST = "127.0.0.1"
 $env:PORT = "3000"
 $env:MCP_TRANSPORT_TYPE = "http"
 $env:VYAPAAR_DEMO_MODE = "true"
-.\\.venv\\Scripts\\python.exe main.py
+.\.venv\Scripts\python.exe main.py
 ```
 
 **macOS / Linux**
@@ -235,7 +235,7 @@ Read [SECURITY.md](docs/SECURITY.md) before changing network exposure or deploym
 Run the checks from the repository root:
 
 ```powershell
-.\\.venv\\Scripts\\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pytest -q
 npm --prefix apps/web test -- --run
 npm --prefix apps/web run lint
 npm --prefix apps/web run build
