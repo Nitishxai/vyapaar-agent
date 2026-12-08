@@ -1,7 +1,7 @@
 # Vyapaar Agent
 
 <p align="center">
-  <img src="assets/vyapaar-agent-banner.svg" alt="Vyapaar Agent — MCP-powered AI business assistant for Indian local shops" width="100%" />
+  <img src="assets/vyapaar-agent-banner.jpg" alt="Vyapaar Agent — an MCP-powered business assistant for Indian local shops, shown in a real retail shop setting" width="100%" />
 </p>
 
 <h3 align="center">An MCP-Powered AI Business Assistant for Indian Local Shops</h3>
