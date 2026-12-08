@@ -185,7 +185,7 @@ git diff --check
 ```
 
 Verified locally:
-- **Backend (`pytest -q`):** `227 passed`
+- **Backend (`pytest -q`):** `228 passed`
 - **Frontend (`vitest`):** `10` test files, `70` tests passed
 - **Frontend Lint (`oxlint`):** `0 warnings and 0 errors`
 - **Frontend Build (`vite build`):** `dist/` built cleanly
