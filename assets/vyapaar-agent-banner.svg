@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="560" viewBox="0 0 1440 560" role="img" aria-labelledby="title desc">
+  <title id="title">Vyapaar Agent — AI-powered business assistant for Indian local shops</title>
+  <desc id="desc">A premium dark product banner showing a neighborhood shop, an owner dashboard, and connected MCP business tools.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#090D19"/><stop offset=".58" stop-color="#11152A"/><stop offset="1" stop-color="#21143B"/></linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#A78BFA"/><stop offset="1" stop-color="#7C3AED"/></linearGradient>
+    <linearGradient id="lime" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#D9F99D"/><stop offset="1" stop-color="#A3E635"/></linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#F8FAFC"/><stop offset="1" stop-color="#E2E8F0"/></linearGradient>
+    <filter id="glow"><feGaussianBlur stdDeviation="18"/></filter>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#000" flood-opacity=".35"/></filter>
+  </defs>
+  <rect width="1440" height="560" rx="28" fill="url(#bg)"/>
+  <circle cx="1110" cy="265" r="230" fill="#7C3AED" opacity=".15" filter="url(#glow)"/>
+  <circle cx="260" cy="30" r="190" fill="#4F46E5" opacity=".10" filter="url(#glow)"/>
+  <path d="M0 450 C250 400 390 520 650 470 S1120 400 1440 470 V560 H0Z" fill="#0A1020" opacity=".72"/>
+  <g font-family="Inter,Segoe UI,Arial,sans-serif">
+    <g transform="translate(76 72)">
+      <rect width="54" height="54" rx="15" fill="url(#lime)"/>
+      <path d="M13 24h28l-3-8H16zM15 26v15h24V26M21 41V31h12v10" fill="none" stroke="#172033" stroke-width="2.7" stroke-linejoin="round"/>
+      <text x="72" y="25" fill="#F8FAFC" font-size="17" font-weight="700" letter-spacing="2.5">LOCAL RETAIL, REIMAGINED</text>
+      <text x="72" y="49" fill="#A5B4FC" font-size="13" letter-spacing="1.5">MCP-POWERED BUSINESS WORKFLOW</text>
+    </g>
+    <text x="76" y="215" fill="#FFFFFF" font-size="62" font-weight="800" letter-spacing="-2">Vyapaar <tspan fill="#C4B5FD">Agent</tspan></text>
+    <text x="80" y="267" fill="#E2E8F0" font-size="25" font-weight="600">An AI-powered business assistant</text>
+    <text x="80" y="302" fill="#CBD5E1" font-size="25">for Indian local shops.</text>
+    <text x="80" y="355" fill="#94A3B8" font-size="17">Orders · Inventory · Billing · Udhaar · Supplier approvals</text>
+    <g transform="translate(80 398)">
+      <rect width="168" height="42" rx="21" fill="#251A45" stroke="#8B5CF6" stroke-opacity=".7"/>
+      <circle cx="21" cy="21" r="5" fill="#C4B5FD"/><text x="36" y="27" fill="#EDE9FE" font-size="14" font-weight="700">NitroStack MCP</text>
+      <rect x="180" width="145" height="42" rx="21" fill="#142A26" stroke="#65A30D" stroke-opacity=".8"/>
+      <circle cx="201" cy="21" r="5" fill="#A3E635"/><text x="216" y="27" fill="#ECFCCB" font-size="14" font-weight="700">Local Ollama</text>
+      <rect x="337" width="112" height="42" rx="21" fill="#17243A" stroke="#60A5FA" stroke-opacity=".65"/>
+      <circle cx="358" cy="21" r="5" fill="#60A5FA"/><text x="373" y="27" fill="#DBEAFE" font-size="14" font-weight="700">SQLite</text>
+    </g>
+    <g transform="translate(700 70)" filter="url(#shadow)">
+      <rect x="0" y="0" width="660" height="405" rx="24" fill="#111827" stroke="#64748B" stroke-opacity=".45"/>
+      <rect x="18" y="18" width="624" height="42" rx="12" fill="#1E293B"/>
+      <circle cx="40" cy="39" r="5" fill="#F87171"/><circle cx="58" cy="39" r="5" fill="#FBBF24"/><circle cx="76" cy="39" r="5" fill="#4ADE80"/>
+      <text x="104" y="45" fill="#E2E8F0" font-size="14" font-weight="700">VYAPAAR OWNER WORKSPACE</text>
+      <rect x="18" y="76" width="142" height="308" rx="14" fill="#172033"/>
+      <rect x="32" y="98" width="112" height="34" rx="8" fill="#312E81"/>
+      <text x="48" y="120" fill="#EDE9FE" font-size="13" font-weight="700">Overview</text>
+      <g fill="#94A3B8" font-size="12"><text x="48" y="160">Orders</text><text x="48" y="194">Inventory</text><text x="48" y="228">Customers</text><text x="48" y="262">Billing</text><text x="48" y="296">Ledger</text><text x="48" y="330">Approvals</text></g>
+      <g transform="translate(180 78)">
+        <text x="0" y="20" fill="#F8FAFC" font-size="19" font-weight="700">Shop overview</text>
+        <text x="0" y="43" fill="#94A3B8" font-size="12">A clear view of everyday operations</text>
+        <g transform="translate(0 62)">
+          <rect width="137" height="84" rx="12" fill="#1E293B" stroke="#334155"/>
+          <text x="14" y="25" fill="#A5B4FC" font-size="11">ORDERS</text><text x="14" y="57" fill="#FFF" font-size="26" font-weight="700">24</text>
+          <rect x="150" width="137" height="84" rx="12" fill="#1E293B" stroke="#334155"/>
+          <text x="164" y="25" fill="#BEF264" font-size="11">PRODUCTS</text><text x="164" y="57" fill="#FFF" font-size="26" font-weight="700">128</text>
+          <rect x="300" width="137" height="84" rx="12" fill="#1E293B" stroke="#334155"/>
+          <text x="314" y="25" fill="#F9A8D4" font-size="11">LOW STOCK</text><text x="314" y="57" fill="#FFF" font-size="26" font-weight="700">03</text>
+        </g>
+        <g transform="translate(0 166)">
+          <rect width="437" height="123" rx="12" fill="#F8FAFC"/>
+          <text x="18" y="26" fill="#0F172A" font-size="13" font-weight="700">Recent shop activity</text>
+          <g font-size="11" fill="#334155"><text x="18" y="54">Order #1042</text><text x="18" y="80">Stock updated · Rice 5 kg</text><text x="18" y="106">Invoice generated · #INV-28</text></g>
+          <g fill="#16A34A"><circle cx="408" cy="50" r="5"/><circle cx="408" cy="76" r="5"/><circle cx="408" cy="102" r="5"/></g>
+        </g>
+      </g>
+    </g>
+    <g transform="translate(1065 485)">
+      <rect width="295" height="44" rx="22" fill="#241747" stroke="#A78BFA" stroke-opacity=".75"/>
+      <circle cx="24" cy="22" r="6" fill="#A78BFA"/>
+      <text x="42" y="27" fill="#EDE9FE" font-size="14" font-weight="700">Connected through MCP tools</text>
+    </g>
+  </g>
+</svg>
