@@ -202,6 +202,20 @@ Verified locally:
 ## Future Roadmap (Design Completed, Not Yet Implemented)
 - **F15–F20 Dual Deployment Architecture:** Stateless NitroCloud Demo profile (`Mode A`) + PostgreSQL-backed Persistent Business Platform (`Mode B`) with multi-business isolation and `pg_dump`/restore tooling.
 
+## Project Team
+
+Built collaboratively by the Vyapaar Agent hackathon team.
+
+| Team Member | Contribution |
+|---|---|
+| **Nitish Pal** | Project team member |
+| **Sudhanshu Kumar** | Project team member |
+| **G Saive Rao** | Project team member |
+
+> The names above identify the project team. Individual role assignments are not listed because they have not been formally specified.
+
+---
+
 ## Contributing & License
 
 Contributions are welcome via feature branches and pull requests that keep `pytest`, `vitest`, `oxlint`, and `vite build` green without committing `.env` or `.sqlite3` files.
