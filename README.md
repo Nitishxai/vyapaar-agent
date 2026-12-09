@@ -19,6 +19,18 @@
 
 ---
 
+## Hackathon Submission & Social Links
+
+Built for the **Quad AI × NitroStack Community Hackathon**.
+
+| Resource | Link |
+|---|---|
+| Live NitroCloud deployment | [Open Vyapaar Agent](https://vyapaar-agent-6b17adc4-nitish-pal-quadai.app.nitrocloud.ai/) |
+| YouTube demo | [Watch the project walkthrough](https://youtu.be/2JCh08NjDVg?si=rgesqwAwizW-w9ub) |
+| LinkedIn | [View project announcement](https://lnkd.in/p/ggCMhjie) |
+| X (Twitter) | [View hackathon post](https://x.com/nitishxaioff/status/2130502177391292643?a=4Q3FgM0ExsVfpbSIV2o&s=19) |
+| Source code | [GitHub repository](https://github.com/Nitishxai/vyapaar-agent) |
+
 ## The Problem
 
 Many small retailers still manage customer orders, stock, payments and *Udhaar* (credit) using handwritten notes and manual checks. This can lead to incorrect totals, stock mistakes, missed repayments and limited visibility into daily business activity.
