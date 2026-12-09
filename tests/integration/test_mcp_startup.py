@@ -488,3 +488,84 @@ def test_root_main_delegates_to_apps_mcp_server_main() -> None:
     from apps.mcp_server import main as server_main
 
     assert root_main.main is server_main.main
+
+
+@pytest.mark.asyncio
+async def test_nitrocloud_mode_defaults_port_to_8012_and_honors_platform_port(
+    monkeypatch,
+) -> None:
+    import os
+
+    monkeypatch.setenv("VYAPAAR_NITROCLOUD_MODE", "true")
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    monkeypatch.delenv("PORT", raising=False)
+    monkeypatch.delenv("MCP_SERVER_PORT", raising=False)
+    configure_local_transport_security()
+
+    assert os.environ["HOST"] == "0.0.0.0"
+    assert os.environ["PORT"] == "8012"
+
+    app = LocalMcpApplication(AppModule)
+    served = {}
+
+    class FakeServer:
+        def __init__(self, config) -> None:
+            served["host"] = config.host
+            served["port"] = config.port
+
+        async def serve(self) -> None:
+            served["served"] = True
+
+    monkeypatch.setattr("uvicorn.Server", FakeServer)
+    await app.start()
+    assert served == {"host": "0.0.0.0", "port": 8012, "served": True}
+
+    monkeypatch.setenv("PORT", "9090")
+    configure_local_transport_security()
+    served.clear()
+    await app.start()
+    assert served == {"host": "0.0.0.0", "port": 9090, "served": True}
+
+
+@pytest.mark.asyncio
+async def test_readiness_endpoints_return_200_without_ollama_and_accept_probe_host(
+    tmp_path, monkeypatch
+) -> None:
+    from apps.mcp_server.transport_security import is_allowed_local_host
+
+    monkeypatch.setenv("VYAPAAR_INVENTORY_DB_PATH", str(tmp_path / "readiness.sqlite3"))
+    monkeypatch.setenv("VYAPAAR_NITROCLOUD_MODE", "true")
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    monkeypatch.delenv("PORT", raising=False)
+    monkeypatch.delenv("MCP_SERVER_PORT", raising=False)
+    monkeypatch.setenv("VYAPAAR_PUBLIC_HOSTS", "vyapaar.nitrocloud.app")
+    monkeypatch.setenv("VYAPAAR_PUBLIC_ORIGINS", "https://vyapaar.nitrocloud.app")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:1")
+    configure_local_transport_security()
+
+    assert is_allowed_local_host(
+        "vyapaar.nitrocloud.app:443",
+        expected_port=8012,
+        public_hosts=["vyapaar.nitrocloud.app"],
+    )
+
+    app = LocalMcpApplication(AppModule).get_combined_app()
+    inner_starlette = app.app
+    lifespan_ctx = inner_starlette.router.lifespan_context
+
+    async with lifespan_ctx(inner_starlette):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://127.0.0.1:8012",
+        ) as client:
+            for path in ("/health", "/healthz", "/ready", "/api/health"):
+                res = await client.get(path, headers={"Host": "10.244.1.15:8012"})
+                assert res.status_code == 200, path
+                assert res.json()["status"] == "ok"
+
+            mcp_health = await client.get(
+                "/mcp/health",
+                headers={"Host": "vyapaar.nitrocloud.app"},
+            )
+            assert mcp_health.status_code == 200

@@ -7,7 +7,7 @@ from nitrostack.core.app_config import resolve_http_port
 from nitrostack.core.app_runtime import McpApplication
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
@@ -35,6 +35,13 @@ def configure_local_transport_security() -> None:
     )
     if host not in allowed_bind_hosts:
         raise RuntimeError("Vyapaar Agent's MCP server must bind to a loopback host")
+
+    if (
+        nitrocloud_mode
+        and not os.environ.get("PORT", "").strip()
+        and not os.environ.get("MCP_SERVER_PORT", "").strip()
+    ):
+        os.environ["PORT"] = "8012"
 
     try:
         port = resolve_http_port()
@@ -103,9 +110,15 @@ class LocalMcpApplication(McpApplication):
                 return Response("Frontend build not found", status_code=404)
             return FileResponse(index_html, media_type="text/html")
 
+        async def serve_health(_request: Request) -> Response:
+            return JSONResponse({"status": "ok", "service": "vyapaar-agent"})
+
         lifespan = getattr(getattr(application, "router", None), "lifespan_context", None)
         combined_application = Starlette(
             routes=[
+                Route("/health", endpoint=serve_health, methods=["GET", "HEAD"]),
+                Route("/healthz", endpoint=serve_health, methods=["GET", "HEAD"]),
+                Route("/ready", endpoint=serve_health, methods=["GET", "HEAD"]),
                 Mount("/api", app=create_payment_api()),
                 Mount("/assets", app=StaticFiles(directory=str(assets_dir), check_dir=False)),
                 Route("/", endpoint=serve_spa_index, methods=["GET", "HEAD"]),

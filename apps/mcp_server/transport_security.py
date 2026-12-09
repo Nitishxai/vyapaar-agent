@@ -98,7 +98,12 @@ def is_allowed_local_host(
         return 1 <= port <= 65535 and port == expected_port
 
     normalized_public = {item.lower() for item in public_hosts}
-    return host.lower() in normalized_public
+    host_lower = host.lower()
+    if host_lower in normalized_public:
+        return True
+    if host_lower.endswith(":443") and host_lower[:-4] in normalized_public:
+        return True
+    return False
 
 
 def is_allowed_local_origin(
@@ -156,9 +161,20 @@ class LocalTransportSecurityMiddleware:
             await self.app(scope, receive, send)
             return
 
+        path = scope.get("path", "")
+        method = (scope.get("method") or "").upper()
+        is_probe_route = method in {"GET", "HEAD"} and path in {
+            "/health",
+            "/healthz",
+            "/ready",
+            "/api/health",
+        }
         hosts = _header_values(scope, b"host")
-        if len(hosts) != 1 or not is_allowed_local_host(
-            hosts[0], self.expected_port, public_hosts=self.public_hosts
+        if not is_probe_route and (
+            len(hosts) != 1
+            or not is_allowed_local_host(
+                hosts[0], self.expected_port, public_hosts=self.public_hosts
+            )
         ):
             await Response("Invalid Host header", status_code=421)(scope, receive, send)
             return
